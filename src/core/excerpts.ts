@@ -403,6 +403,82 @@ export function mergeImportedExcerpt(
   };
 }
 
+/** 摘录导入计划中的单个数据库操作。 */
+export type ExcerptImportOperation =
+  | { type: 'delete'; id: string }
+  | { type: 'put'; excerpt: Excerpt };
+
+export type ExcerptImportPlan = {
+  operations: ExcerptImportOperation[];
+  imported: number;
+  overwritten: number;
+  skippedExisting: number;
+};
+
+function excerptContentKey(excerpt: Pick<Excerpt, 'pageKey' | 'text'>): string {
+  return `${excerpt.pageKey}\n${excerpt.text}`;
+}
+
+/**
+ * 计算摘录导入操作。按 ID 或“同页面 + 同原文”定位已有摘录：
+ * - 默认合并：同内容合并笔记并保留本机记录，同 ID 不同内容跳过；
+ * - 覆盖：覆盖目标记录并同步清理 ID/内容索引，避免后续条目命中过期映射。
+ */
+export function planExcerptImport(
+  existing: readonly Excerpt[],
+  excerpts: readonly Excerpt[],
+  overwrite: boolean
+): ExcerptImportPlan {
+  const byId = new Map(existing.map((item) => [item.id, item]));
+  const byKey = new Map(
+    existing.map((item) => [excerptContentKey(item), item])
+  );
+  const operations: ExcerptImportOperation[] = [];
+  let imported = 0;
+  let overwritten = 0;
+  let skippedExisting = 0;
+
+  for (const incoming of excerpts) {
+    const key = excerptContentKey(incoming);
+    const target = byId.get(incoming.id) ?? byKey.get(key);
+    if (!target) {
+      operations.push({ type: 'put', excerpt: incoming });
+      byId.set(incoming.id, incoming);
+      byKey.set(key, incoming);
+      imported += 1;
+      continue;
+    }
+    if (overwrite) {
+      const targetKey = excerptContentKey(target);
+      if (target.id !== incoming.id) {
+        operations.push({ type: 'delete', id: target.id });
+        byId.delete(target.id);
+      }
+      if (byKey.get(targetKey)?.id === target.id) {
+        byKey.delete(targetKey);
+      }
+      operations.push({ type: 'put', excerpt: incoming });
+      byId.set(incoming.id, incoming);
+      byKey.set(key, incoming);
+      overwritten += 1;
+      continue;
+    }
+    const sameContent =
+      target.pageKey === incoming.pageKey && target.text === incoming.text;
+    if (sameContent) {
+      const merged = mergeImportedExcerpt(target, incoming);
+      if (merged !== target) {
+        operations.push({ type: 'put', excerpt: merged });
+        byId.set(merged.id, merged);
+        byKey.set(key, merged);
+      }
+    }
+    skippedExisting += 1;
+  }
+
+  return { operations, imported, overwritten, skippedExisting };
+}
+
 function quoteMarkdown(text: string): string {
   return text
     .split('\n')

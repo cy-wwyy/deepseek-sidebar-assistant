@@ -6,7 +6,7 @@ import {
 } from './conversationList';
 import {
   applyExcerptPageMetadata,
-  mergeImportedExcerpt,
+  planExcerptImport,
   sortExcerpts,
 } from './excerpts';
 import { createSerialQueue } from './serialQueue';
@@ -274,46 +274,18 @@ export function importExcerpts(
   return enqueue(async () => {
     const db = await database;
     const existing = await db.getAll('excerpts');
-    const byId = new Map(existing.map((item) => [item.id, item]));
-    const byKey = new Map(
-      existing.map((item) => [`${item.pageKey}\n${item.text}`, item])
-    );
-    let imported = 0;
-    let overwritten = 0;
-    let skippedExisting = 0;
-    for (const incoming of excerpts) {
-      const key = `${incoming.pageKey}\n${incoming.text}`;
-      const target = byId.get(incoming.id) ?? byKey.get(key);
-      if (!target) {
-        await db.put('excerpts', incoming);
-        byId.set(incoming.id, incoming);
-        byKey.set(key, incoming);
-        imported += 1;
-        continue;
+    const plan = planExcerptImport(existing, excerpts, overwrite);
+    for (const operation of plan.operations) {
+      if (operation.type === 'delete') {
+        await db.delete('excerpts', operation.id);
+      } else {
+        await db.put('excerpts', operation.excerpt);
       }
-      if (overwrite) {
-        if (target.id !== incoming.id) {
-          await db.delete('excerpts', target.id);
-          byId.delete(target.id);
-        }
-        await db.put('excerpts', incoming);
-        byId.set(incoming.id, incoming);
-        byKey.set(key, incoming);
-        overwritten += 1;
-        continue;
-      }
-      const sameContent =
-        target.pageKey === incoming.pageKey && target.text === incoming.text;
-      if (sameContent) {
-        const merged = mergeImportedExcerpt(target, incoming);
-        if (merged !== target) {
-          await db.put('excerpts', merged);
-          byId.set(merged.id, merged);
-          byKey.set(key, merged);
-        }
-      }
-      skippedExisting += 1;
     }
-    return { imported, overwritten, skippedExisting };
+    return {
+      imported: plan.imported,
+      overwritten: plan.overwritten,
+      skippedExisting: plan.skippedExisting,
+    };
   });
 }

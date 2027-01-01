@@ -15,6 +15,7 @@ import {
   orderExcerptNotes,
   parseExcerptInput,
   parseExcerptNote,
+  planExcerptImport,
   sanitizeExcerpt,
   sortExcerpts,
 } from '../src/core/excerpts';
@@ -348,5 +349,126 @@ describe('excerpt ordering, metadata, and duplicate merge', () => {
     expect(
       filterExcerpts(items, { timeRange: 'today', now }).map((e) => e.id)
     ).toEqual(['today']);
+  });
+});
+
+describe('excerpt import planning', () => {
+  function applyPlan(
+    existing: readonly Excerpt[],
+    plan: ReturnType<typeof planExcerptImport>
+  ): Map<string, Excerpt> {
+    const state = new Map(existing.map((item) => [item.id, item]));
+    for (const operation of plan.operations) {
+      if (operation.type === 'delete') state.delete(operation.id);
+      else state.set(operation.excerpt.id, operation.excerpt);
+    }
+    return state;
+  }
+
+  it('keeps both entries when overwriting an ID with new content and importing old content under a new ID', () => {
+    const existing = [
+      makeExcerpt({
+        id: 'x',
+        text: '旧原文',
+        page: { title: '文章 A', url: 'https://a.example.com/post' },
+        pageKey: 'https://a.example.com/post',
+      }),
+    ];
+    const incoming = [
+      makeExcerpt({
+        id: 'x',
+        text: '新原文',
+        page: { title: '文章 A', url: 'https://a.example.com/post' },
+        pageKey: 'https://a.example.com/post',
+      }),
+      makeExcerpt({
+        id: 'y',
+        text: '旧原文',
+        page: { title: '文章 A', url: 'https://a.example.com/post' },
+        pageKey: 'https://a.example.com/post',
+      }),
+    ];
+    const plan = planExcerptImport(existing, incoming, true);
+    expect(plan.imported).toBe(1);
+    expect(plan.overwritten).toBe(1);
+    const state = applyPlan(existing, plan);
+    expect([...state.values()].map((item) => [item.id, item.text]).sort()).toEqual([
+      ['x', '新原文'],
+      ['y', '旧原文'],
+    ]);
+  });
+
+  it('does not delete a newly written record when a later entry matches the old content key', () => {
+    const existing = [
+      makeExcerpt({
+        id: 'x',
+        text: '旧原文',
+        pageKey: 'https://a.example.com/post',
+      }),
+    ];
+    const incoming = [
+      makeExcerpt({
+        id: 'y',
+        text: '旧原文',
+        pageKey: 'https://a.example.com/post',
+      }),
+      makeExcerpt({
+        id: 'x',
+        text: '新原文',
+        pageKey: 'https://a.example.com/post',
+      }),
+    ];
+    const plan = planExcerptImport(existing, incoming, true);
+    expect(plan.imported).toBe(1);
+    expect(plan.overwritten).toBe(1);
+    const state = applyPlan(existing, plan);
+    expect([...state.values()].map((item) => [item.id, item.text]).sort()).toEqual([
+      ['x', '新原文'],
+      ['y', '旧原文'],
+    ]);
+  });
+
+  it('merges same-content imports by default and skips conflicting IDs', () => {
+    const existing = [
+      makeExcerpt({
+        id: 'local',
+        text: '同一段',
+        notes: [{ id: 'n1', text: '本地笔记', createdAt: 1 }],
+        pageKey: 'https://a.example.com/post',
+        updatedAt: 10,
+      }),
+      makeExcerpt({
+        id: 'same-id',
+        text: '本机原文',
+        pageKey: 'https://a.example.com/post',
+        updatedAt: 10,
+      }),
+    ];
+    const incoming = [
+      makeExcerpt({
+        id: 'backup',
+        text: '同一段',
+        notes: [{ id: 'n2', text: '备份笔记', createdAt: 2 }],
+        pageKey: 'https://a.example.com/post',
+        updatedAt: 20,
+      }),
+      makeExcerpt({
+        id: 'same-id',
+        text: '备份中的不同原文',
+        pageKey: 'https://a.example.com/post',
+        updatedAt: 20,
+      }),
+    ];
+    const plan = planExcerptImport(existing, incoming, false);
+    expect(plan.imported).toBe(0);
+    expect(plan.overwritten).toBe(0);
+    expect(plan.skippedExisting).toBe(2);
+    const state = applyPlan(existing, plan);
+    expect(state.get('local')?.notes.map((note) => note.text)).toEqual([
+      '本地笔记',
+      '备份笔记',
+    ]);
+    expect(state.get('same-id')?.text).toBe('本机原文');
+    expect(state.has('backup')).toBe(false);
   });
 });

@@ -1073,7 +1073,7 @@ export function SettingsPanel() {
       <section className="ds-settings-section">
         <h3>当前版本</h3>
         <p className="ds-settings-hint">
-          v1.1.28：修复稳定性、权限与数据一致性问题（页面权限撤销即时生效、会话增量写入、设置并发保护、界面与提示完善）。
+          v1.2.0：新增会话页面关联、页面图片理解、完整备份与 DSH 兼容导出、编号目录与章节读取、自定义提示词与斜杠指令、推荐追问、摘录与笔记、会话内搜索及消息编辑/重生成/回退，并修复审查发现的问题。
         </p>
       </section>
     </div>

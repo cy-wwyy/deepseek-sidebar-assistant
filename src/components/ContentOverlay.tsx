@@ -29,7 +29,7 @@ export function ContentOverlay() {
   const [excerptNoteSaving, setExcerptNoteSaving] = useState(false);
   const excerptTimer = useRef<number | null>(null);
   const excerptRequestSeq = useRef(0);
-  const excerptSavingRef = useRef(false);
+  const excerptSavingSeqRef = useRef<number | null>(null);
 
   const showNotice = (message: string) => {
     setNotice(message);
@@ -122,7 +122,7 @@ export function ContentOverlay() {
     setExcerptNoteOpen(false);
     setExcerptNoteDraft('');
     setExcerptNoteSaving(false);
-    excerptSavingRef.current = false;
+    excerptSavingSeqRef.current = null;
   };
 
   const handleExcerpt = (text: string, page: { title: string; url: string }) => {
@@ -142,6 +142,7 @@ export function ContentOverlay() {
         setExcerptNoteOpen(false);
         setExcerptNoteDraft('');
         setExcerptNoteSaving(false);
+        excerptSavingSeqRef.current = null;
         scheduleExcerptDismiss(result.created ? 6000 : 5000);
       })
       .catch((error: unknown) => {
@@ -157,12 +158,14 @@ export function ContentOverlay() {
   };
 
   const saveExcerptNote = async () => {
-    if (!excerptResult || excerptSavingRef.current) return;
+    if (!excerptResult) return;
+    const seq = excerptRequestSeq.current;
+    // 保存锁绑定到当前摘录卡片序号：旧卡片的保存不会阻塞或误解锁新卡片。
+    if (excerptSavingSeqRef.current === seq) return;
     const text = excerptNoteDraft.trim();
     if (!text) return;
-    const seq = excerptRequestSeq.current;
     const target = excerptResult;
-    excerptSavingRef.current = true;
+    excerptSavingSeqRef.current = seq;
     setExcerptNoteSaving(true);
     try {
       const updated = await rpc.addExcerptNote(target.excerpt.id, text);
@@ -178,9 +181,11 @@ export function ContentOverlay() {
         showNotice(rpc.friendlyRpcError(error));
       }
     } finally {
-      excerptSavingRef.current = false;
-      if (seq === excerptRequestSeq.current) {
-        setExcerptNoteSaving(false);
+      if (excerptSavingSeqRef.current === seq) {
+        excerptSavingSeqRef.current = null;
+        if (seq === excerptRequestSeq.current) {
+          setExcerptNoteSaving(false);
+        }
       }
     }
   };
@@ -283,7 +288,7 @@ export function ContentOverlay() {
                     event.preventDefault();
                     void saveExcerptNote();
                   } else if (event.key === 'Escape') {
-                    if (excerptSavingRef.current) return;
+                    if (excerptSavingSeqRef.current === excerptRequestSeq.current) return;
                     event.preventDefault();
                     setExcerptNoteOpen(false);
                     setExcerptNoteDraft('');
@@ -297,7 +302,7 @@ export function ContentOverlay() {
                   className="ds-button ds-button-small"
                   disabled={excerptNoteSaving}
                   onClick={() => {
-                    if (excerptSavingRef.current) return;
+                    if (excerptSavingSeqRef.current === excerptRequestSeq.current) return;
                     setExcerptNoteOpen(false);
                     setExcerptNoteDraft('');
                     scheduleExcerptDismiss(3000);
