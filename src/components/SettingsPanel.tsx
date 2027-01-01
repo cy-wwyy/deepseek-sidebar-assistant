@@ -4,10 +4,11 @@ import {
   MAX_TRANSLATE_CONTEXT_CHARS,
   MIN_TRANSLATE_CONTEXT_CHARS,
 } from '../core/uiSettings';
+import { hasPageAccess, PAGE_ORIGINS } from '../core/pageAccess';
+import * as rpc from '../core/rpc';
 import { useSidebarStore } from '../ui/store';
 
 type Feedback = { kind: 'ok' | 'error'; text: string } | null;
-const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 
 export function SettingsPanel() {
   const settings = useSidebarStore((state) => state.settings);
@@ -25,12 +26,16 @@ export function SettingsPanel() {
   const setTranslateContextChars = useSidebarStore(
     (state) => state.setTranslateContextChars
   );
-  const active = useSidebarStore((state) => state.active);
-  const exportCurrentMarkdown = useSidebarStore(
-    (state) => state.exportCurrentMarkdown
+  const conversations = useSidebarStore((state) => state.conversations);
+  const refreshConversations = useSidebarStore(
+    (state) => state.refreshConversations
+  );
+  const exportConversationMarkdown = useSidebarStore(
+    (state) => state.exportConversationMarkdown
   );
   const exportAllJson = useSidebarStore((state) => state.exportAllJson);
   const clearAllHistory = useSidebarStore((state) => state.clearAllHistory);
+  const [exportId, setExportId] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [translateTarget, setTranslateTargetInput] = useState('简体中文');
   const [contextCharsInput, setContextCharsInput] = useState(
@@ -44,17 +49,35 @@ export function SettingsPanel() {
   const [screenshotBusy, setScreenshotBusy] = useState(false);
 
   const configured = Boolean(settings?.configured);
+  const selectedExportId =
+    exportId && conversations.some((item) => item.id === exportId)
+      ? exportId
+      : conversations[0]?.id ?? '';
 
-  useEffect(() => {
-    void chrome.permissions
-      .contains({ origins: PAGE_ORIGINS })
+  const refreshPermissions = () => {
+    void hasPageAccess()
       .then((granted) => setPageAccess(granted))
       .catch(() => setPageAccess(false));
     void chrome.permissions
       .contains({ origins: ['<all_urls>'] })
       .then((granted) => setScreenshotAccess(granted))
       .catch(() => setScreenshotAccess(false));
+  };
+
+  useEffect(() => {
+    refreshPermissions();
+    const onPermissionsChanged = () => refreshPermissions();
+    chrome.permissions.onAdded.addListener(onPermissionsChanged);
+    chrome.permissions.onRemoved.addListener(onPermissionsChanged);
+    return () => {
+      chrome.permissions.onAdded.removeListener(onPermissionsChanged);
+      chrome.permissions.onRemoved.removeListener(onPermissionsChanged);
+    };
   }, []);
+
+  useEffect(() => {
+    void refreshConversations();
+  }, [refreshConversations]);
 
   useEffect(() => {
     if (settings?.translateTarget) {
@@ -303,14 +326,22 @@ export function SettingsPanel() {
               setPageBusy(true);
               void chrome.permissions
                 .request({ origins: PAGE_ORIGINS })
-                .then((granted) => {
-                  setPageAccess(granted);
-                  setFeedback({
-                    kind: granted ? 'ok' : 'error',
-                    text: granted
-                      ? '已授权页面访问，请刷新当前网页后使用页面工具'
-                      : '未授予页面访问权限',
-                  });
+                .then(async (granted) => {
+                  if (!granted) {
+                    setPageAccess(false);
+                    setFeedback({ kind: 'error', text: '未授予页面访问权限' });
+                    return;
+                  }
+                  setPageAccess(true);
+                  const synced = await rpc.syncPageAccess().catch(() => null);
+                  const eligible = synced?.eligibleTabs ?? 0;
+                  const injected = synced?.injectedTabs ?? 0;
+                  const text = !synced
+                    ? '已授权页面访问，请刷新当前网页后使用页面工具'
+                    : eligible > 0 && injected < eligible
+                      ? `已授权页面访问；${injected} 个已打开的网页已启用，其余网页请刷新后使用`
+                      : '已授权页面访问，页面工具已启用';
+                  setFeedback({ kind: 'ok', text });
                 })
                 .catch((error: unknown) => {
                   setFeedback({
@@ -326,18 +357,14 @@ export function SettingsPanel() {
           <button
             type="button"
             className="ds-button"
-            onClick={() => {
-              void chrome.permissions
-                .contains({ origins: PAGE_ORIGINS })
-                .then((granted) => setPageAccess(granted));
-            }}
+            onClick={() => refreshPermissions()}
           >
             重新检查
           </button>
         </div>
         <p className="ds-settings-hint" style={{ marginTop: 10, marginBottom: 0 }}>
-          页面权限是可选授权；未授权时扩展仍可使用侧边栏聊天，但无法读取页面或显示页面内工具。
-          授权后弹出 Chrome 权限确认即可；之后无需再次授权。
+          页面权限是可选授权；未授权时不会向任何网页注入脚本，扩展仍可使用侧边栏聊天，但无法读取页面或显示页面内工具。
+          授权后弹出 Chrome 权限确认即可；之后无需再次授权。授权成功后会立即尝试为已打开的普通网页注入页面脚本，无法注入的页面刷新后生效。
         </p>
       </section>
 
@@ -368,7 +395,11 @@ export function SettingsPanel() {
                 .request({ origins: ['<all_urls>'] })
                 .then((granted) => {
                   setScreenshotAccess(granted);
-                  if (granted) setPageAccess(true);
+                  if (granted) {
+                    setPageAccess(true);
+                    // <all_urls> 同时覆盖页面访问，触发动态注册与已开页面注入。
+                    void rpc.syncPageAccess().catch(() => undefined);
+                  }
                 })
                 .catch(() => setScreenshotAccess(false))
                 .finally(() => setScreenshotBusy(false));
@@ -383,11 +414,7 @@ export function SettingsPanel() {
           <button
             type="button"
             className="ds-button"
-            onClick={() => {
-              void chrome.permissions
-                .contains({ origins: ['<all_urls>'] })
-                .then((granted) => setScreenshotAccess(granted));
-            }}
+            onClick={() => refreshPermissions()}
           >
             重新检查
           </button>
@@ -529,14 +556,40 @@ export function SettingsPanel() {
         <p className="ds-settings-hint">
           对话与截图只保存在本机 IndexedDB。导出内容可能包含页面正文、截图和引用来源，请妥善保管。
         </p>
+        <div className="ds-key-row">
+          <select
+            className="ds-input"
+            aria-label="选择要导出的对话"
+            value={selectedExportId}
+            disabled={conversations.length === 0}
+            onChange={(event) => setExportId(event.target.value)}
+          >
+            {conversations.length === 0 ? (
+              <option value="">暂无对话</option>
+            ) : (
+              conversations.map((conversation) => (
+                <option key={conversation.id} value={conversation.id}>
+                  {conversation.title || '新对话'}
+                </option>
+              ))
+            )}
+          </select>
+          <button
+            type="button"
+            className="ds-button"
+            disabled={!selectedExportId}
+            onClick={() => void exportConversationMarkdown(selectedExportId)}
+          >
+            导出对话（Markdown）
+          </button>
+        </div>
         <div className="ds-settings-actions">
           <button
             type="button"
             className="ds-button"
-            disabled={!active}
-            onClick={exportCurrentMarkdown}
+            onClick={() => void refreshConversations()}
           >
-            导出当前对话（Markdown）
+            刷新列表
           </button>
           <button
             type="button"

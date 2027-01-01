@@ -11,6 +11,19 @@ export default defineConfig({
       cssMinify: false,
     },
   }),
+  hooks: {
+    'build:manifestGenerated': (_wxt, manifest) => {
+      // WXT 会把 registration: 'runtime' 的内容脚本 matches 自动写入
+      // host_permissions。本项目的页面访问是可选的，必须从必需权限中剔除，
+      // 仅由 background 在用户授权后通过 chrome.scripting 动态注册。
+      manifest.host_permissions = (
+        (manifest.host_permissions as string[] | undefined) ?? []
+      ).filter(
+        (permission: string) =>
+          permission !== 'http://*/*' && permission !== 'https://*/*'
+      );
+    },
+  },
   manifest: {
     name: 'DeepSeek 侧边栏助手',
     description: '开源、无登录的 DeepSeek 侧边栏助手：使用自己的 API Key，对话、整理与理解当前页面。',
@@ -20,8 +33,9 @@ export default defineConfig({
       'storage',
       'unlimitedStorage',
       'activeTab',
+      'scripting',
     ],
-    // 首版只连接 DeepSeek 官方 API。后续页面读取/划词/浮窗功能会通过 optional_host_permissions 按需申请。
+    // 首版只连接 DeepSeek 官方 API。页面读取/划词/浮窗通过 optional_host_permissions 按需申请，授权后再动态注册 content script。
     host_permissions: ['https://api.deepseek.com/*'],
     optional_host_permissions: ['http://*/*', 'https://*/*', '<all_urls>'],
     web_accessible_resources: [

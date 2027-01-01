@@ -9,6 +9,7 @@ import type {
   SettingsSavePatch,
   SettingsStatus,
 } from './types';
+import type { PageAccessSyncResult } from './pageAccess';
 
 export type RpcResponse<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -94,6 +95,11 @@ export function extractPageContext(tabId: number): Promise<PageContext> {
   return sendRpc<PageContext>({ type: 'page:extract', tabId });
 }
 
+/** 授权变化后同步动态内容脚本的注册状态，并尝试注入已打开的网页。 */
+export function syncPageAccess(): Promise<PageAccessSyncResult> {
+  return sendRpc<PageAccessSyncResult>({ type: 'page:sync-access' });
+}
+
 export function takePendingSelection(): Promise<PendingSelection | null> {
   return sendRpc<PendingSelection | null>({ type: 'pending:take' });
 }
@@ -144,18 +150,27 @@ export function translateSelection(
   });
 }
 
-export function connectChatPort(onMessage: (message: ChatPortResponse) => void): {
+export function connectChatPort(
+  onMessage: (message: ChatPortResponse) => void,
+  onDisconnect?: () => void
+): {
   post: (message: ChatPortMessage) => void;
   close: () => void;
 } {
   let port: chrome.runtime.Port | null = null;
+  let closing = false;
 
   const attach = () => {
     const next = chrome.runtime.connect({ name: 'chat' });
     next.onMessage.addListener((message: ChatPortResponse) => onMessage(message));
     next.onDisconnect.addListener(() => {
-      if (port === next) {
+      const wasCurrent = port === next;
+      if (wasCurrent) {
         port = null;
+      }
+      // 主动 close 或已被新端口替换的旧端口断开时，不通知调用方。
+      if (wasCurrent && !closing) {
+        onDisconnect?.();
       }
     });
     port = next;
@@ -174,6 +189,7 @@ export function connectChatPort(onMessage: (message: ChatPortResponse) => void):
       }
     },
     close() {
+      closing = true;
       port?.disconnect();
       port = null;
     },

@@ -6,6 +6,7 @@ export const FLOATING_GEOMETRY_KEY = 'deepseekSidebarFloatingGeometry';
 export const MAXIMIZED_WIDTH_KEY = 'deepseekSidebarDockedWidth';
 export const FLOATING_MAXIMIZED_KEY = 'deepseekSidebarFloatingMaximized';
 export const FLOATING_ICON_KEY = 'deepseekSidebarFloatingIcon';
+export const LAST_CONVERSATION_KEY = 'deepseekSidebarLastConversationId';
 export const MIN_TRANSLATE_CONTEXT_CHARS = 100;
 export const MAX_TRANSLATE_CONTEXT_CHARS = 3000;
 export const DEFAULT_TRANSLATE_CONTEXT_CHARS = 800;

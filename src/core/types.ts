@@ -228,6 +228,9 @@ export type ChatEvent =
 export type ChatStartMessage = {
   type: 'chat:start';
   requestId: string;
+  /** 目标会话与占位 assistant 消息，用于后台流式结束后精确回写最终内容。 */
+  conversationId: string;
+  assistantMessageId: string;
   messages: AppMessage[];
   thinking: boolean;
   search: boolean;

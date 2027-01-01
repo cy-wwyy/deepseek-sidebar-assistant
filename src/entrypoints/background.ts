@@ -4,6 +4,10 @@ import {
   verifyApiKey,
 } from '../core/deepseek/client';
 import {
+  applyBlockDelta,
+  createFallbackBlock,
+} from '../core/deepseek/accumulator';
+import {
   buildTranslationPrompt,
   buildTranslationSystemPrompt,
   MAX_TRANSLATION_CHARS,
@@ -18,6 +22,7 @@ import {
   type PageSearchToolResult,
   type PageSliceOptions,
 } from '../core/page';
+import { applyAssistantSnapshot } from '../core/conversationSnapshot';
 import {
   clearConversations,
   deleteConversation,
@@ -25,6 +30,7 @@ import {
   getConversation,
   listConversations,
   saveConversation,
+  updateConversation,
 } from '../core/db';
 import {
   SETTINGS_KEY,
@@ -34,6 +40,11 @@ import {
   saveSettings,
 } from '../core/settings';
 import { getUiSettings, UI_SETTINGS_KEY } from '../core/uiSettings';
+import {
+  hasPageAccess,
+  permissionsAffectPageAccess,
+  syncPageContentScript,
+} from '../core/pageAccess';
 import { DEEPSEEK_ORIGIN } from '../core/types';
 import type {
   AppMessage,
@@ -52,7 +63,6 @@ import type {
   TranslatePortStartMessage,
 } from '../core/types';
 
-const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 const PENDING_SELECTION_KEY = 'deepseekSidebarPendingSelection';
 const MAX_LOCAL_TOOL_ROUNDS = 10;
 let cachedDisplayMode: DisplayMode = 'sidepanel';
@@ -108,11 +118,11 @@ async function extractPageFromTab(
   tabId: number,
   options: PageSliceOptions = {}
 ): Promise<PageContext> {
-  // manifest 声明的内容脚本在页面加载时注入；用户授权/重新加载扩展后需要刷新一次页面。
+  // 页面脚本在用户授权后动态注册；已打开的页面可能尚未注入，需要刷新一次。
   try {
     return { ...(await sendPageExtract(tabId, options)), tabId };
   } catch {
-    const granted = await chrome.permissions.contains({ origins: PAGE_ORIGINS });
+    const granted = await hasPageAccess();
     if (!granted) {
       throw new Error('需要先授权页面访问权限');
     }
@@ -152,7 +162,7 @@ async function searchPageFromTab(
     if (message === '搜索词不能为空' || message.startsWith('搜索词不能超过')) {
       throw error;
     }
-    const granted = await chrome.permissions.contains({ origins: PAGE_ORIGINS });
+    const granted = await hasPageAccess();
     if (!granted) {
       throw new Error('需要先授权页面访问权限');
     }
@@ -168,28 +178,91 @@ async function toggleInPageWindowInTab(tabId: number): Promise<void> {
   }
 }
 
-function captureVisibleTab(): Promise<string> {
+const SCREENSHOT_HIDE_TIMEOUT_MS = 400;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+function captureVisibleTab(windowId?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error('截图超时，请确认当前页面可见后重试'));
     }, 5000);
-    chrome.tabs.captureVisibleTab(
-      { format: 'jpeg', quality: 85 },
-      (dataUrl) => {
-        clearTimeout(timer);
-        const error = chrome.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message || '截图失败'));
-          return;
-        }
-        if (!dataUrl) {
-          reject(new Error('截图失败：没有拿到图片数据'));
-          return;
-        }
-        resolve(dataUrl);
+    const onCaptured = (dataUrl: string) => {
+      clearTimeout(timer);
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message || '截图失败'));
+        return;
       }
-    );
+      if (!dataUrl) {
+        reject(new Error('截图失败：没有拿到图片数据'));
+        return;
+      }
+      resolve(dataUrl);
+    };
+    if (typeof windowId === 'number') {
+      chrome.tabs.captureVisibleTab(
+        windowId,
+        { format: 'jpeg', quality: 85 },
+        onCaptured
+      );
+    } else {
+      chrome.tabs.captureVisibleTab(
+        { format: 'jpeg', quality: 85 },
+        onCaptured
+      );
+    }
   });
+}
+
+async function setPageUiHidden(tabId: number, hidden: boolean): Promise<void> {
+  try {
+    await withTimeout(
+      chrome.tabs.sendMessage(tabId, { type: 'page:set-ui-hidden', hidden }),
+      SCREENSHOT_HIDE_TIMEOUT_MS
+    );
+  } catch {
+    // 页面没有注入脚本（chrome://、未授权、已刷新失效）或响应超时：直接继续截图。
+  }
+}
+
+/**
+ * 截图前先让目标标签页隐藏扩展自己的页面内 UI（划词工具条、浮窗、悬浮图标），
+ * 截完后再恢复；无论浮窗还是原生侧边栏模式都走这一条路径。
+ */
+async function captureVisibleTabWithHiddenUi(
+  sender: chrome.runtime.MessageSender
+): Promise<string> {
+  let tab: chrome.tabs.Tab | undefined;
+  if (sender.tab?.id !== undefined) {
+    tab = sender.tab;
+  } else {
+    [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  }
+  if (tab?.id === undefined) {
+    return captureVisibleTab();
+  }
+  const tabId = tab.id;
+  await setPageUiHidden(tabId, true);
+  try {
+    return await captureVisibleTab(tab.windowId);
+  } finally {
+    await setPageUiHidden(tabId, false);
+  }
 }
 
 async function uploadScreenshot(
@@ -380,7 +453,10 @@ async function translateSelection(
   };
 }
 
-async function handleRpc(message: Record<string, unknown>): Promise<unknown> {
+async function handleRpc(
+  message: Record<string, unknown>,
+  sender: chrome.runtime.MessageSender
+): Promise<unknown> {
   switch (message.type) {
     case 'settings:get':
       return getSettingsStatus();
@@ -426,6 +502,8 @@ async function handleRpc(message: Record<string, unknown>): Promise<unknown> {
       }
       return extractPageFromTab(tabId);
     }
+    case 'page:sync-access':
+      return syncPageContentScript({ injectOpenTabs: true });
     case 'pending:take': {
       const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
       const pending = stored[PENDING_SELECTION_KEY] as PendingSelection | undefined;
@@ -438,7 +516,7 @@ async function handleRpc(message: Record<string, unknown>): Promise<unknown> {
       await chrome.runtime.openOptionsPage();
       return true;
     case 'screenshot:capture': {
-      return { dataUrl: await captureVisibleTab() };
+      return { dataUrl: await captureVisibleTabWithHiddenUi(sender) };
     }
     case 'image:upload': {
       if (typeof message.dataUrl !== 'string' || !message.dataUrl) {
@@ -542,6 +620,47 @@ async function handleChatStart(
     safePost(port, { type: 'chat:event', requestId: message.requestId, event });
   };
 
+  const completedBlocks: ReplyBlock[] = [];
+  let currentRoundBlocks: ReplyBlock[] = [];
+  let model: string | undefined;
+  let lastStopReason: string | undefined;
+
+  // 终态快照由后台统一写库：即使界面已关闭或连接断开，已生成内容也不会丢失。
+  const finalize = async (
+    status: 'done' | 'stopped' | 'error',
+    error?: string
+  ): Promise<void> => {
+    if (!message.conversationId || !message.assistantMessageId) {
+      return;
+    }
+    const blocks = [...completedBlocks, ...currentRoundBlocks];
+    try {
+      const updated = await updateConversation(
+        message.conversationId,
+        (conversation) =>
+          applyAssistantSnapshot(conversation, {
+            assistantMessageId: message.assistantMessageId,
+            blocks,
+            status,
+            ...(error !== undefined ? { error } : {}),
+            meta: {
+              ...(model !== undefined ? { model } : {}),
+              thinking: message.thinking,
+              search: message.search,
+              ...(lastStopReason !== undefined
+                ? { stopReason: lastStopReason }
+                : {}),
+            },
+          })
+      );
+      if (!updated) {
+        console.warn('Assistant message not found while persisting snapshot');
+      }
+    } catch (persistError) {
+      console.warn('Failed to persist assistant message', persistError);
+    }
+  };
+
   try {
     const settings = await getSettings();
     if (!settings.apiKey) {
@@ -557,6 +676,7 @@ async function handleChatStart(
 
       const allowLocalTools = round < MAX_LOCAL_TOOL_ROUNDS;
       const roundBlocks: ReplyBlock[] = [];
+      currentRoundBlocks = roundBlocks;
       const indexToBlock = new Map<number, number>();
       const toolInputJson = new Map<number, string>();
       let stopReason: string | undefined;
@@ -571,6 +691,12 @@ async function handleChatStart(
         controller.signal,
         settings.apiKey
       )) {
+        if (event.type === 'start') {
+          if (event.model) model = event.model;
+          send(event);
+          continue;
+        }
+
         if (event.type === 'block_start') {
           const position = roundBlocks.length;
           indexToBlock.set(event.index, position);
@@ -583,15 +709,25 @@ async function handleChatStart(
         }
 
         if (event.type === 'block_delta') {
-          const position = indexToBlock.get(event.index);
-          const currentRow = position === undefined ? undefined : roundBlocks[position];
-          if (position !== undefined && currentRow) {
-            if (event.delta.type === 'text_delta' && currentRow.type === 'text') {
-              roundBlocks[position] = {
-                ...currentRow,
-                text: currentRow.text + event.delta.text,
-              };
-            } else if (
+          let position = indexToBlock.get(event.index);
+          if (position === undefined) {
+            if (event.delta.type === 'input_json_delta') {
+              send(event);
+              continue;
+            }
+            // 兼容缺少 block_start 的情况。
+            position = roundBlocks.length;
+            indexToBlock.set(event.index, position);
+            const fallback = createFallbackBlock(event.delta);
+            roundBlocks.push(fallback);
+            if (fallback.type === 'tool_use') {
+              toolInputJson.set(position, '');
+            }
+          }
+          const currentRow = roundBlocks[position];
+          if (currentRow) {
+            roundBlocks[position] = applyBlockDelta(currentRow, event.delta);
+            if (
               event.delta.type === 'input_json_delta' &&
               currentRow.type === 'tool_use'
             ) {
@@ -607,6 +743,9 @@ async function handleChatStart(
 
         if (event.type === 'message_delta') {
           stopReason = event.stopReason;
+          if (event.stopReason !== undefined) {
+            lastStopReason = event.stopReason;
+          }
           send(event);
           continue;
         }
@@ -616,12 +755,22 @@ async function handleChatStart(
           continue;
         }
 
-        if (event.type === 'block_stop' || event.type === 'start') {
+        if (event.type === 'block_stop') {
           send(event);
           continue;
         }
 
         // 错误或中止立即结束整个请求。
+        if (event.type === 'error') {
+          await finalize('error', event.message);
+          send(event);
+          return;
+        }
+        if (event.type === 'aborted') {
+          await finalize('stopped');
+          send(event);
+          return;
+        }
         send(event);
         return;
       }
@@ -639,20 +788,26 @@ async function handleChatStart(
         (stopReason === 'tool_use' || stopReason === undefined);
 
       if (!hasLocalToolCall) {
+        completedBlocks.push(...roundBlocks);
+        currentRoundBlocks = [];
+        await finalize('done');
         send({ type: 'done' });
         return;
       }
 
       if (!allowLocalTools) {
+        const errorMessage = '模型连续多次调用本地工具，已停止当前请求。';
+        await finalize('error', errorMessage);
         send({
           type: 'error',
-          message: '模型连续多次调用本地工具，已停止当前请求。',
+          message: errorMessage,
         });
         return;
       }
 
       for (const { block, position } of toolEntries) {
         if (controller.signal.aborted) {
+          await finalize('stopped');
           send({ type: 'aborted' });
           return;
         }
@@ -735,9 +890,13 @@ async function handleChatStart(
       }
 
       if (controller.signal.aborted) {
+        await finalize('stopped');
         send({ type: 'aborted' });
         return;
       }
+
+      completedBlocks.push(...roundBlocks);
+      currentRoundBlocks = [];
 
       // 把本轮 assistant 输出（含 tool_use 与工具结果）放进临时历史，
       // 下一轮请求经 toApiMessages 自动生成 tool_use / tool_result 对。
@@ -751,9 +910,12 @@ async function handleChatStart(
     }
   } catch (error) {
     if (controller.signal.aborted) {
+      await finalize('stopped');
       send({ type: 'aborted' });
     } else {
-      send({ type: 'error', message: errorText(error), code: errorCode(error) });
+      const messageText = errorText(error);
+      await finalize('error', messageText);
+      send({ type: 'error', message: messageText, code: errorCode(error) });
     }
   }
 }
@@ -802,6 +964,30 @@ async function handleTranslateStart(
 }
 
 export default defineBackground(() => {
+  void syncPageContentScript().catch((error) => {
+    console.warn('Failed to sync page content script', error);
+  });
+
+  chrome.runtime.onInstalled.addListener(() => {
+    void syncPageContentScript().catch(() => undefined);
+  });
+  chrome.runtime.onStartup.addListener(() => {
+    void syncPageContentScript().catch(() => undefined);
+  });
+  chrome.permissions.onAdded.addListener((permissions) => {
+    if (permissionsAffectPageAccess(permissions)) {
+      // 授权页面访问或截图权限（<all_urls>）后，注册脚本并尝试立即注入已打开的页面。
+      void syncPageContentScript({ injectOpenTabs: true }).catch(
+        () => undefined
+      );
+    }
+  });
+  chrome.permissions.onRemoved.addListener((permissions) => {
+    if (permissionsAffectPageAccess(permissions)) {
+      void syncPageContentScript().catch(() => undefined);
+    }
+  });
+
   void getUiSettings().then((ui) => {
     void applyDisplayMode(ui.displayMode);
   });
@@ -927,7 +1113,10 @@ export default defineBackground(() => {
 
     void (async () => {
       try {
-        const data = await handleRpc((message ?? {}) as Record<string, unknown>);
+        const data = await handleRpc(
+          (message ?? {}) as Record<string, unknown>,
+          sender
+        );
         sendResponse({ ok: true, data });
       } catch (error) {
         sendResponse({ ok: false, error: errorText(error) });

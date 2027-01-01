@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppMessage } from '../core/types';
+import { useSidebarStore } from '../ui/store';
 import { IconChevronDown } from './icons';
 import { MessageView } from './MessageView';
 
@@ -19,6 +20,7 @@ export function MessageList({
   const pointerDownRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
+  const retryAssistant = useSidebarStore((state) => state.retryAssistant);
 
   const pauseFollow = () => {
     if (!followingRef.current) return;
@@ -138,11 +140,21 @@ export function MessageList({
         }}
       >
         <div className="ds-messages-inner">
-          {messages.map((message) => (
+          {messages.map((message, index) => (
             <MessageView
               key={message.id}
               message={message}
               streaming={streaming}
+              onRetry={
+                !streaming &&
+                index === messages.length - 1 &&
+                message.role === 'assistant' &&
+                message.status === 'error'
+                  ? () => {
+                      void retryAssistant();
+                    }
+                  : undefined
+              }
             />
           ))}
         </div>

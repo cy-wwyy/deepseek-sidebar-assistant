@@ -1,14 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import { ContentOverlay } from '../../components/ContentOverlay';
-import * as rpc from '../../core/rpc';
 import {
   extractPageFromDocument,
   searchPageFromDocument,
 } from '../../lib/extractPage';
-import {
-  setPageContextLoader,
-  setScreenshotCaptureLoader,
-} from '../../ui/store';
+import { setPageContextLoader } from '../../ui/store';
 import '../../styles/app.css';
 import '../../styles/content.css';
 
@@ -16,6 +12,9 @@ const HOST_TAG = 'deepseek-selection-host';
 
 export default defineContentScript({
   matches: ['http://*/*', 'https://*/*'],
+  // 页面访问是可选权限：不写入 manifest 的静态 content_scripts，
+  // 由 background 在用户授权后通过 chrome.scripting 动态注册。
+  registration: 'runtime',
   runAt: 'document_idle',
   cssInjectionMode: 'ui',
   async main(ctx) {
@@ -31,27 +30,6 @@ export default defineContentScript({
       ...extractPageFromDocument(),
       tabId: 0,
     }));
-    setScreenshotCaptureLoader(async () => {
-      const host = document.querySelector(HOST_TAG) as HTMLElement | null;
-      const previousVisibility = host?.style.visibility ?? '';
-      if (host) {
-        host.style.visibility = 'hidden';
-      }
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.setTimeout(resolve, 40);
-          });
-        });
-      });
-      try {
-        return (await rpc.captureScreenshot()).dataUrl;
-      } finally {
-        if (host) {
-          host.style.visibility = previousVisibility;
-        }
-      }
-    });
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'page:extract') {
@@ -92,6 +70,26 @@ export default defineContentScript({
             error: error instanceof Error ? error.message : '页内搜索失败',
           });
         }
+        return false;
+      }
+      if (message?.type === 'page:set-ui-hidden') {
+        const host = document.querySelector(HOST_TAG) as HTMLElement | null;
+        if (message.hidden) {
+          if (host) {
+            host.style.visibility = 'hidden';
+          }
+          // 等两帧 + 少量延迟，确保隐藏已在页面上渲染后再让后台截图。
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.setTimeout(() => sendResponse({ ok: true }), 40);
+            });
+          });
+          return true;
+        }
+        if (host) {
+          host.style.visibility = '';
+        }
+        sendResponse({ ok: true });
         return false;
       }
       if (message?.type === 'page:ping') {

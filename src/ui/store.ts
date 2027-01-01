@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import {
+  applyBlockDelta,
+  createFallbackBlock,
+} from '../core/deepseek/accumulator';
 import { getTextFromBlocks } from '../core/deepseek/request';
 import { downloadText } from '../core/download';
 import { conversationsToJson, conversationToMarkdown, safeFilename } from '../core/historyExport';
@@ -8,6 +12,7 @@ import {
   formatQuoteForApi,
 } from '../core/page';
 import * as rpc from '../core/rpc';
+import { LAST_CONVERSATION_KEY } from '../core/uiSettings';
 import type {
   AppMessage,
   ChatConversation,
@@ -17,18 +22,15 @@ import type {
   PageContext,
   PendingSelection,
   QuoteAttachment,
-  ReplyBlock,
   ScreenshotAttachment,
   SettingsSavePatch,
   SettingsStatus,
-  TextBlock,
 } from '../core/types';
 
 type ChatClient = ReturnType<typeof rpc.connectChatPort>;
 
 let chatClient: ChatClient | null = null;
 let pageContextLoader: (() => Promise<PageContext>) | null = null;
-let screenshotCaptureLoader: (() => Promise<string>) | null = null;
 
 async function ensureScreenshotPermission(): Promise<boolean> {
   if (typeof chrome !== 'undefined' && chrome.permissions) {
@@ -45,18 +47,38 @@ export function setPageContextLoader(
   pageContextLoader = loader;
 }
 
-/** 浮窗模式截图前先隐藏页面内的浮层；由 content script 注入该钩子。 */
-export function setScreenshotCaptureLoader(
-  loader: (() => Promise<string>) | null
-): void {
-  screenshotCaptureLoader = loader;
+async function readLastConversationId(): Promise<string | null> {
+  try {
+    const stored = await chrome.storage.local.get(LAST_CONVERSATION_KEY);
+    const value = stored[LAST_CONVERSATION_KEY];
+    return typeof value === 'string' && value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeLastConversationId(id: string | null): Promise<void> {
+  try {
+    if (id) {
+      await chrome.storage.local.set({ [LAST_CONVERSATION_KEY]: id });
+    } else {
+      await chrome.storage.local.remove(LAST_CONVERSATION_KEY);
+    }
+  } catch {
+    // 记住上次会话失败不影响会话本身
+  }
 }
 
 function ensureChatClient(): ChatClient {
   if (!chatClient) {
-    chatClient = rpc.connectChatPort((message) => {
-      void useSidebarStore.getState().handleChatEvent(message);
-    });
+    chatClient = rpc.connectChatPort(
+      (message) => {
+        void useSidebarStore.getState().handleChatEvent(message);
+      },
+      () => {
+        void useSidebarStore.getState().handleChatDisconnected();
+      }
+    );
   }
   return chatClient;
 }
@@ -137,7 +159,8 @@ export type SidebarState = {
   queuedPending: PendingSelection | null;
   focusTick: number;
   handleChatEvent: (message: ChatPortResponse) => Promise<void>;
-  init: () => Promise<void>;
+  handleChatDisconnected: () => Promise<void>;
+  init: (options?: { restoreActive?: boolean }) => Promise<void>;
   refreshSettings: () => Promise<void>;
   saveSettings: (patch: SettingsSavePatch) => Promise<{ ok: boolean; error?: string }>;
   clearKey: () => Promise<void>;
@@ -149,6 +172,7 @@ export type SidebarState = {
   setDraft: (value: string) => void;
   clearQuote: () => void;
   send: () => Promise<void>;
+  retryAssistant: () => Promise<void>;
   stop: () => void;
   setThinking: (value: boolean) => Promise<void>;
   setSearch: (value: boolean) => Promise<void>;
@@ -166,7 +190,8 @@ export type SidebarState = {
   focusComposer: () => void;
   captureScreenshot: () => Promise<void>;
   removeScreenshot: () => void;
-  exportCurrentMarkdown: () => void;
+  refreshConversations: () => Promise<void>;
+  exportConversationMarkdown: (id: string) => Promise<void>;
   exportAllJson: () => Promise<void>;
   clearAllHistory: () => Promise<void>;
   showToast: (message: string) => void;
@@ -174,19 +199,6 @@ export type SidebarState = {
 };
 
 export const useSidebarStore = create<SidebarState>((set, get) => {
-  const persistConversation = async (conversation: ChatConversation) => {
-    try {
-      await rpc.saveConversation(conversation);
-      if (get().activeId === conversation.id) {
-        set({ conversations: upsertSummary(get().conversations, conversation) });
-      }
-    } catch (error) {
-      get().showToast(
-        error instanceof Error ? `保存对话失败：${error.message}` : '保存对话失败'
-      );
-    }
-  };
-
   /** 设置统一在独立设置页中修改；侧边栏/浮窗内不再弹出设置对话框。 */
   const openSettingsPage = () => {
     void rpc.openOptionsPage().catch((error) => {
@@ -236,6 +248,98 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     return rpc.extractPageContext(tab.id);
   };
 
+  const startAssistantReply = async (input: {
+    conversation: ChatConversation;
+    history: AppMessage[];
+    settings: SettingsStatus;
+    clearComposer?: boolean;
+  }): Promise<boolean> => {
+    const state = get();
+    if (state.streaming) return false;
+    if (!input.settings.configured) {
+      openSettingsPage();
+      get().showToast('请先配置 DeepSeek API Key');
+      return false;
+    }
+    const now = Date.now();
+    const assistantMessage: AppMessage = {
+      id: makeId('msg'),
+      role: 'assistant',
+      content: '',
+      blocks: [],
+      createdAt: now,
+      status: 'streaming',
+      meta: {
+        model: input.settings.model,
+        thinking: input.settings.thinking,
+        search: input.settings.search,
+      },
+    };
+    const conversation: ChatConversation = {
+      ...input.conversation,
+      updatedAt: now,
+      messages: [...input.history, assistantMessage],
+    };
+    const requestId = makeId('request');
+    set({
+      activeId: conversation.id,
+      active: conversation,
+      conversations: upsertSummary(get().conversations, conversation),
+      ...(input.clearComposer
+        ? { draft: '', quote: null, screenshot: null }
+        : {}),
+      streaming: true,
+      requestId,
+      streamConversationId: conversation.id,
+      streamBlockIndex: {},
+    });
+    void writeLastConversationId(conversation.id);
+    try {
+      // 先落库（user 消息 + assistant 占位）再发起流式请求，
+      // 确保后台的终态快照总能找到目标会话与消息。
+      await rpc.saveConversation(conversation);
+    } catch (error) {
+      get().showToast(
+        error instanceof Error ? `保存对话失败：${error.message}` : '保存对话失败'
+      );
+    }
+    try {
+      ensureChatClient().post({
+        type: 'chat:start',
+        requestId,
+        conversationId: conversation.id,
+        assistantMessageId: assistantMessage.id,
+        messages: input.history,
+        thinking: input.settings.thinking,
+        search: input.settings.search,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : '与扩展后台的连接失败，请刷新页面后重试';
+      set({
+        ...updateAssistant((m) => ({
+          ...m,
+          content: getTextFromBlocks(m.blocks) || m.content,
+          status: 'error',
+          error: `与扩展后台的连接失败：${message}`,
+        })),
+        streaming: false,
+        requestId: null,
+        streamConversationId: null,
+        streamBlockIndex: {},
+      });
+      get().showToast('与扩展后台的连接失败，请刷新页面后重试');
+      const latest = get().active;
+      if (latest) {
+        await rpc.saveConversation(latest).catch(() => undefined);
+      }
+      return false;
+    }
+    return true;
+  };
+
   const beginSend = async (input: {
     displayText: string;
     apiContent?: string;
@@ -265,62 +369,30 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       blocks: [],
       createdAt: now,
     };
-    const assistantMessage: AppMessage = {
-      id: makeId('msg'),
-      role: 'assistant',
-      content: '',
-      blocks: [],
-      createdAt: now,
-      status: 'streaming',
-      meta: {
-        model: state.settings.model,
-        thinking: state.settings.thinking,
-        search: state.settings.search,
-      },
-    };
 
-    let conversation: ChatConversation;
+    let baseConversation: ChatConversation;
     if (!input.newConversation && state.active) {
-      conversation = {
+      baseConversation = {
         ...state.active,
         updatedAt: now,
-        messages: [...state.active.messages, userMessage, assistantMessage],
+        messages: [...state.active.messages, userMessage],
       };
     } else {
-      conversation = {
+      baseConversation = {
         id: makeId('chat'),
         title: makeTitle(input.titleText ?? input.displayText),
         createdAt: now,
         updatedAt: now,
-        messages: [userMessage, assistantMessage],
+        messages: [userMessage],
       };
     }
 
-    const requestMessages = conversation.messages.slice(0, -1);
-    const requestId = makeId('request');
-    set({
-      activeId: conversation.id,
-      active: conversation,
-      conversations: upsertSummary(state.conversations, conversation),
-      draft: '',
-      quote: null,
-      streaming: true,
-      requestId,
-      streamConversationId: conversation.id,
-      streamBlockIndex: {},
-      screenshot: null,
+    return startAssistantReply({
+      conversation: baseConversation,
+      history: baseConversation.messages,
+      settings: state.settings,
+      clearComposer: true,
     });
-
-    void rpc.saveConversation(conversation).catch(() => undefined);
-
-    ensureChatClient().post({
-      type: 'chat:start',
-      requestId,
-      messages: requestMessages,
-      thinking: state.settings.thinking,
-      search: state.settings.search,
-    });
-    return true;
   };
 
   return {
@@ -430,35 +502,14 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
 
         if (position === undefined) {
           // 正常流程会有 block_start；这里兼容缺少 block_start 的情况。
-          const base: ReplyBlock =
-            event.delta.type === 'thinking_delta'
-              ? { type: 'thinking', thinking: '' }
-              : { type: 'text', text: '' };
+          const base = createFallbackBlock(event.delta);
           position = blocks.length;
           blocks.push(base);
         }
 
         const current = blocks[position];
         if (!current) return;
-        let next: ReplyBlock = current;
-        if (event.delta.type === 'text_delta' && current.type === 'text') {
-          next = { ...current, text: current.text + event.delta.text };
-        } else if (event.delta.type === 'thinking_delta' && current.type === 'thinking') {
-          next = { ...current, thinking: current.thinking + event.delta.thinking };
-        } else if (event.delta.type === 'signature_delta' && current.type === 'thinking') {
-          next = {
-            ...current,
-            signature: (current.signature ?? '') + event.delta.signature,
-          };
-        } else if (event.delta.type === 'citations_delta' && current.type === 'text') {
-          const textBlock = current as TextBlock;
-          next = {
-            ...textBlock,
-            citations: [...(textBlock.citations ?? []), event.delta.citation],
-          };
-        }
-
-        blocks[position] = next;
+        blocks[position] = applyBlockDelta(current, event.delta);
         const messages = active.messages.slice();
         messages[assistantIndex] = { ...assistant, blocks };
         set({
@@ -514,10 +565,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         if (event.type === 'error' && event.code === 'no-key') {
           openSettingsPage();
         }
-        const latest = get().active;
-        if (latest) {
-          await persistConversation(latest);
-        }
+        // assistant 的终态内容由 background 统一写库，这里不再全量覆盖保存，
+        // 避免用户紧接着发送下一条时旧快照覆盖新消息。
         const queued = get().queuedPending;
         if (queued) {
           set({ queuedPending: null });
@@ -526,16 +575,85 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       }
     },
 
-    init: async () => {
+    handleChatDisconnected: async () => {
+      const state = get();
+      if (!state.streaming) {
+        // 空闲时端口断开（如后台休眠）忽略即可，下次发送会自动重连。
+        return;
+      }
+      const assistantIndex = state.active
+        ? getAssistantIndex(state.active.messages)
+        : -1;
+      if (assistantIndex >= 0) {
+        set(
+          updateAssistant((m) => ({
+            ...m,
+            content: getTextFromBlocks(m.blocks) || m.content,
+            status: 'error',
+            error: '与扩展后台的连接已断开，请重试',
+          }))
+        );
+      }
+      set({
+        streaming: false,
+        requestId: null,
+        streamConversationId: null,
+        streamBlockIndex: {},
+      });
+      get().showToast('与扩展后台的连接已断开，请重试');
+      // 兜底：若后台在流式过程中被终止而来不及写库，把内存里的部分内容保存回去。
+      const latest = get().active;
+      if (latest) {
+        try {
+          await rpc.saveConversation(latest);
+        } catch {
+          // 扩展上下文失效时只能刷新页面
+        }
+      }
+      const queued = get().queuedPending;
+      if (queued) {
+        set({ queuedPending: null });
+        await get().applyPending(queued);
+      }
+    },
+
+    init: async (options) => {
+      const restoreActive = options?.restoreActive !== false;
       try {
         const [settings, conversations] = await Promise.all([
           rpc.getSettingsStatus(),
           rpc.listConversations(),
         ]);
+        let activeId: string | null = null;
+        let active: ChatConversation | null = null;
+        const current = get();
+        if (
+          restoreActive &&
+          !current.activeId &&
+          !current.active &&
+          conversations.length > 0
+        ) {
+          const lastId = await readLastConversationId();
+          if (lastId && conversations.some((item) => item.id === lastId)) {
+            try {
+              const conversation = await rpc.getConversation(lastId);
+              if (conversation) {
+                activeId = conversation.id;
+                active = sanitizeConversation(conversation);
+              }
+            } catch {
+              // 读取失败时保持空白新对话
+            }
+          }
+          if (!active) {
+            void writeLastConversationId(null);
+          }
+        }
         set({
           settings,
           conversations,
           ready: true,
+          ...(active && activeId ? { activeId, active } : {}),
         });
         void get().takePending();
       } catch (error) {
@@ -598,6 +716,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         quote: null,
         streamBlockIndex: {},
       });
+      void writeLastConversationId(null);
     },
 
     selectConversation: async (id) => {
@@ -614,6 +733,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
           quote: null,
           streamBlockIndex: {},
         });
+        void writeLastConversationId(id);
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '加载对话失败');
       }
@@ -623,11 +743,15 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       if (get().streaming) return;
       try {
         await rpc.deleteConversation(id);
+        const wasActive = get().activeId === id;
         const conversations = get().conversations.filter((item) => item.id !== id);
         set({
           conversations,
-          ...(get().activeId === id ? { activeId: null, active: null } : {}),
+          ...(wasActive ? { activeId: null, active: null } : {}),
         });
+        if (wasActive) {
+          void writeLastConversationId(null);
+        }
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '删除对话失败');
       }
@@ -651,6 +775,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
           queuedPending: null,
           streamBlockIndex: {},
         });
+        void writeLastConversationId(null);
         get().showToast('已清空上下文并删除当前对话');
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '清空上下文失败');
@@ -696,6 +821,33 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         titleText: text || quote?.text,
         quote,
         images: state.screenshot ? [state.screenshot] : undefined,
+      });
+    },
+
+    retryAssistant: async () => {
+      const state = get();
+      if (state.streaming) return;
+      if (!state.settings?.configured) {
+        openSettingsPage();
+        get().showToast('请先配置 DeepSeek API Key');
+        return;
+      }
+      const active = state.active;
+      if (!active || active.messages.length === 0) return;
+      const last = active.messages[active.messages.length - 1];
+      if (!last || last.role !== 'assistant' || last.status !== 'error') return;
+      // 重试时丢弃失败的 assistant 消息（含半截工具调用），从上一个用户消息重新生成。
+      const history = active.messages.slice(0, -1);
+      if (history[history.length - 1]?.role !== 'user') return;
+      const conversation: ChatConversation = {
+        ...active,
+        updatedAt: Date.now(),
+        messages: history,
+      };
+      await startAssistantReply({
+        conversation,
+        history,
+        settings: state.settings,
       });
     },
 
@@ -908,9 +1060,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
           );
           return;
         }
-        const dataUrl = screenshotCaptureLoader
-          ? await screenshotCaptureLoader()
-          : (await rpc.captureScreenshot()).dataUrl;
+        // 后台会在截图前通知当前页面的 content script 隐藏扩展自身的页面内 UI。
+        const dataUrl = (await rpc.captureScreenshot()).dataUrl;
         const uploaded = await rpc.uploadScreenshot(dataUrl);
         set({
           screenshot: {
@@ -938,18 +1089,34 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
 
     removeScreenshot: () => set({ screenshot: null }),
 
-    exportCurrentMarkdown: () => {
-      const active = get().active;
-      if (!active) {
-        get().showToast('当前没有可导出的对话');
+    refreshConversations: async () => {
+      try {
+        set({ conversations: await rpc.listConversations() });
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : '读取历史失败');
+      }
+    },
+
+    exportConversationMarkdown: async (id) => {
+      if (!id) {
+        get().showToast('请选择要导出的对话');
         return;
       }
-      downloadText(
-        `${safeFilename(active.title)}.md`,
-        conversationToMarkdown(active),
-        'text/markdown;charset=utf-8'
-      );
-      get().showToast('已导出当前对话（Markdown）');
+      try {
+        const conversation = await rpc.getConversation(id);
+        if (!conversation) {
+          get().showToast('对话不存在');
+          return;
+        }
+        downloadText(
+          `${safeFilename(conversation.title)}.md`,
+          conversationToMarkdown(conversation),
+          'text/markdown;charset=utf-8'
+        );
+        get().showToast('已导出当前对话（Markdown）');
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : '导出失败');
+      }
     },
 
     exportAllJson: async () => {
@@ -975,6 +1142,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       try {
         await rpc.clearAllConversations();
         set({ conversations: [], activeId: null, active: null });
+        void writeLastConversationId(null);
         get().showToast('已清空本地历史');
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '清空失败');

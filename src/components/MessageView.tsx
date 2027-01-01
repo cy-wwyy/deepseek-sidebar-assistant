@@ -391,9 +391,11 @@ function UserQuoteBlock({ quote }: { quote: QuoteAttachment }) {
 export function MessageView({
   message,
   streaming,
+  onRetry,
 }: {
   message: AppMessage;
   streaming: boolean;
+  onRetry?: () => void;
 }) {
   if (message.role === 'user') {
     return (
@@ -478,7 +480,16 @@ export function MessageView({
       {message.status === 'error' && message.error ? (
         <div className="ds-message-error" role="alert">
           <IconWarning size={13} />
-          <span>{message.error}</span>
+          <span className="ds-message-error-text">{message.error}</span>
+          {onRetry ? (
+            <button
+              type="button"
+              className="ds-retry-button"
+              onClick={onRetry}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       ) : null}
       {message.status === 'stopped' ? (
