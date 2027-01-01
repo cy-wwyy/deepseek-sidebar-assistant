@@ -628,7 +628,7 @@ export function SettingsPanel() {
       <section className="ds-settings-section">
         <h3>当前版本</h3>
         <p className="ds-settings-hint">
-          v1.1.27：首个功能冻结稳定版（当前页分页读取、页内搜索、滚动跟随、本地工具调用等基础功能已固化）。
+          v1.1.28：修复稳定性、权限与数据一致性问题（页面权限撤销即时生效、会话增量写入、设置并发保护、界面与提示完善）。
         </p>
       </section>
     </div>
