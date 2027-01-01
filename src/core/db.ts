@@ -1,4 +1,5 @@
 import { openDB, type DBSchema } from 'idb';
+import { createSerialQueue } from './serialQueue';
 import type { ChatConversation, ConversationSummary } from './types';
 
 interface SidebarDatabase extends DBSchema {
@@ -17,20 +18,10 @@ const database = openDB<SidebarDatabase>('deepseek-sidebar-db', 1, {
 });
 
 /** 所有写操作按顺序串行执行，避免全量保存与消息补丁互相覆盖。 */
-let writeQueue: Promise<unknown> = Promise.resolve();
+const writes = createSerialQueue();
 
-function enqueue<T>(operation: () => Promise<T>): Promise<T> {
-  const run = writeQueue.then(operation, operation);
-  writeQueue = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
-}
-
-async function waitForWrites(): Promise<void> {
-  await writeQueue;
-}
+const enqueue = writes.enqueue;
+const waitForWrites = writes.idle;
 
 export async function listConversations(): Promise<ConversationSummary[]> {
   await waitForWrites();

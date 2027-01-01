@@ -1,3 +1,4 @@
+import { settingsWriteQueue } from './settingsQueue';
 import type { DisplayMode } from './types';
 
 export const UI_SETTINGS_KEY = 'deepseekSidebarUiSettings';
@@ -32,27 +33,11 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   translateContextChars: DEFAULT_TRANSLATE_CONTEXT_CHARS,
 };
 
-export async function getUiSettings(): Promise<UiSettings> {
-  const stored = await chrome.storage.local.get(UI_SETTINGS_KEY);
-  const value = stored[UI_SETTINGS_KEY] as Record<string, unknown> | undefined;
-  const legacyDocked = value?.displayMode === 'docked';
-  const next: UiSettings = {
-    ...DEFAULT_UI_SETTINGS,
-    ...(value as Partial<UiSettings> | undefined),
-  };
-  if (legacyDocked) {
-    // v1.1.14 的独立贴边模式并入浮窗，并记住“最大化”状态。
-    next.displayMode = 'floating';
-    await chrome.storage.local.set({
-      [UI_SETTINGS_KEY]: next,
-      [FLOATING_MAXIMIZED_KEY]: true,
-    });
-  }
-  return next;
-}
-
-export async function saveUiSettings(patch: Partial<UiSettings>): Promise<UiSettings> {
-  const current = await getUiSettings();
+/** 把设置补丁合并到当前 UI 设置上，不进行存储读写。 */
+export function applyUiSettingsPatch(
+  current: UiSettings,
+  patch: Partial<UiSettings>
+): UiSettings {
   const next: UiSettings = { ...current };
   if (patch.displayMode === 'sidepanel' || patch.displayMode === 'floating') {
     next.displayMode = patch.displayMode;
@@ -75,6 +60,41 @@ export async function saveUiSettings(patch: Partial<UiSettings>): Promise<UiSett
       Math.max(MIN_TRANSLATE_CONTEXT_CHARS, Math.round(patch.translateContextChars))
     );
   }
-  await chrome.storage.local.set({ [UI_SETTINGS_KEY]: next });
   return next;
+}
+
+/**
+ * 读取 UI 设置并兼容旧版本数据；调用方需确保已等待写队列空闲，
+ * 或本身正处于写队列中执行。
+ */
+export async function readUiSettingsRaw(): Promise<UiSettings> {
+  const stored = await chrome.storage.local.get(UI_SETTINGS_KEY);
+  const value = stored[UI_SETTINGS_KEY] as Record<string, unknown> | undefined;
+  const legacyDocked = value?.displayMode === 'docked';
+  const next: UiSettings = {
+    ...DEFAULT_UI_SETTINGS,
+    ...(value as Partial<UiSettings> | undefined),
+  };
+  if (legacyDocked) {
+    // v1.1.14 的独立贴边模式并入浮窗，并记住“最大化”状态。
+    next.displayMode = 'floating';
+    await chrome.storage.local.set({
+      [UI_SETTINGS_KEY]: next,
+      [FLOATING_MAXIMIZED_KEY]: true,
+    });
+  }
+  return next;
+}
+
+export async function getUiSettings(): Promise<UiSettings> {
+  await settingsWriteQueue.idle();
+  return readUiSettingsRaw();
+}
+
+export function saveUiSettings(patch: Partial<UiSettings>): Promise<UiSettings> {
+  return settingsWriteQueue.enqueue(async () => {
+    const next = applyUiSettingsPatch(await readUiSettingsRaw(), patch);
+    await chrome.storage.local.set({ [UI_SETTINGS_KEY]: next });
+    return next;
+  });
 }
