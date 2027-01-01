@@ -3,7 +3,6 @@ import * as rpc from '../core/rpc';
 import type { ConversationSummary } from '../core/types';
 import { useSidebarStore } from '../ui/store';
 import {
-  IconClose,
   IconPanelLeft,
   IconPlus,
   IconSettings,
