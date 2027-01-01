@@ -36,7 +36,7 @@
 
 ## 安装（开发版）
 
-环境要求：Node.js 20+、npm，推荐 Chrome / Edge 116+。
+环境要求：Node.js 22+、npm，推荐 Chrome / Edge 116+。
 
 ```sh
 npm install
@@ -49,6 +49,17 @@ npm run build
 2. 点击“加载已解压的扩展程序”，选择 `output/chrome-mv3/` 目录；
 3. 点击工具栏中的扩展图标打开侧边栏；
 4. 首次使用时按引导进入设置页，填写 DeepSeek API Key 并测试连接。
+
+### 打包格式（ZIP / CRX）
+
+```sh
+npm run zip   # 生成 output/deepseek-sidebar-assistant-<version>-chrome.zip
+npm run crx   # 生成 ZIP 并签名生成 output/deepseek-sidebar-assistant-<version>-chrome.crx
+```
+
+- **ZIP**：可直接上传 Chrome Web Store / Edge Add-ons；也可以解压后按上面的方式通过“加载已解压的扩展程序”使用。
+- **CRX**：使用 `keys/extension.pem` 签名生成 CRX3 安装包（`keys/` 与私钥不纳入 Git）。首次运行 `npm run crx` 会自动生成私钥，后续发布请保留同一私钥以保持扩展 ID 不变；也可通过环境变量 `CRX_KEY_PATH` 指定私钥路径。v1.0.0 发布包扩展 ID：`ijbcpjidkeablieokchlfhlkfpdabdeb`。
+- 注意：Chrome / Edge 在 Windows、macOS 上默认限制直接安装非商店来源的 CRX；CRX 更适合 Chromium/Linux、自用测试或企业策略分发，普通用户建议使用“加载已解压”或安装商店版本。
 
 ## 开发
 

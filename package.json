@@ -11,7 +11,8 @@
     "zip": "wxt zip",
     "compile": "tsc --noEmit",
     "test": "vitest run",
-    "postinstall": "wxt prepare"
+    "postinstall": "wxt prepare",
+    "crx": "npm run zip && node scripts/pack-crx.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
@@ -27,6 +28,7 @@
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
     "@wxt-dev/module-react": "1.2.2",
+    "crx3": "^2.0.0",
     "happy-dom": "^21.0.4",
     "typescript": "5.9.3",
     "vitest": "^5.1.2",

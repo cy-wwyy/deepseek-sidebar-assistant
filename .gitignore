@@ -6,5 +6,6 @@ output
 .env.*
 *.pem
 *.crx
+keys/
 .DS_Store
 coverage
