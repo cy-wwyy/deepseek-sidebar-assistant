@@ -10,9 +10,11 @@ const AT_BOTTOM_EPSILON_PX = 8;
 export function MessageList({
   messages,
   streaming,
+  highlightedMessageId,
 }: {
   messages: AppMessage[];
   streaming: boolean;
+  highlightedMessageId?: string | null;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
@@ -22,6 +24,11 @@ export function MessageList({
   const wasStreamingRef = useRef(streaming);
   const [following, setFollowing] = useState(true);
   const retryAssistant = useSidebarStore((state) => state.retryAssistant);
+  const regenerateMessage = useSidebarStore((state) => state.regenerateMessage);
+  const editUserMessageAndResend = useSidebarStore(
+    (state) => state.editUserMessageAndResend
+  );
+  const rollbackToMessage = useSidebarStore((state) => state.rollbackToMessage);
 
   const pauseFollow = () => {
     if (!followingRef.current) return;
@@ -90,6 +97,29 @@ export function MessageList({
     element.scrollTop = element.scrollHeight;
   }, [messages, streaming]);
 
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const target = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-message-id]')
+    ).find((element) => element.dataset.messageId === highlightedMessageId);
+    if (!target) return;
+    followingRef.current = false;
+    setFollowing(false);
+    programmaticUntilRef.current = Date.now() + 600;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const nextTop =
+      container.scrollTop +
+      (targetRect.top - containerRect.top) -
+      Math.max(12, (container.clientHeight - targetRect.height) / 2);
+    container.scrollTo({
+      top: Math.max(0, nextTop),
+      behavior: 'smooth',
+    });
+  }, [highlightedMessageId]);
+
   return (
     <div className="ds-messages-region">
       <div
@@ -157,23 +187,84 @@ export function MessageList({
         }}
       >
         <div className="ds-messages-inner">
-          {messages.map((message, index) => (
-            <MessageView
-              key={message.id}
-              message={message}
-              streaming={streaming}
-              onRetry={
-                !streaming &&
-                index === messages.length - 1 &&
-                message.role === 'assistant' &&
-                message.status === 'error'
-                  ? () => {
-                      void retryAssistant();
-                    }
-                  : undefined
-              }
-            />
-          ))}
+          {messages.map((message, index) => {
+            const isLast = index === messages.length - 1;
+            const trailing = messages.length - 1 - index;
+            const canRollback = !streaming && !isLast;
+            const canRegenerate =
+              !streaming &&
+              message.role === 'assistant' &&
+              message.status !== 'error' &&
+              index > 0 &&
+              messages[index - 1]?.role === 'user';
+            const isUser = message.role === 'user';
+            return (
+              <MessageView
+                key={message.id}
+                message={message}
+                streaming={streaming}
+                searchHighlighted={message.id === highlightedMessageId}
+                canRollback={canRollback}
+                canRegenerate={canRegenerate}
+                onRetry={
+                  !streaming &&
+                  isLast &&
+                  message.role === 'assistant' &&
+                  message.status === 'error'
+                    ? () => {
+                        void retryAssistant();
+                      }
+                    : undefined
+                }
+                onEditMessage={
+                  isUser && !streaming
+                    ? (content) => {
+                        if (!isLast) {
+                          if (
+                            !window.confirm(
+                              `编辑并重新发送将删除其后的 ${trailing} 条消息，继续？`
+                            )
+                          ) {
+                            return Promise.resolve(false);
+                          }
+                        }
+                        return editUserMessageAndResend(message.id, content);
+                      }
+                    : undefined
+                }
+                onRegenerate={
+                  canRegenerate
+                    ? () => {
+                        if (!isLast) {
+                          if (
+                            !window.confirm(
+                              `重新生成将删除此回复之后的 ${trailing} 条消息，继续？`
+                            )
+                          ) {
+                            return;
+                          }
+                        }
+                        void regenerateMessage(message.id);
+                      }
+                    : undefined
+                }
+                onRollback={
+                  canRollback
+                    ? () => {
+                        if (
+                          !window.confirm(
+                            `回退到这条消息？\n\n将删除其后的 ${trailing} 条消息，此操作不可撤销。`
+                          )
+                        ) {
+                          return;
+                        }
+                        void rollbackToMessage(message.id);
+                      }
+                    : undefined
+                }
+              />
+            );
+          })}
         </div>
       </div>
       {!following ? (

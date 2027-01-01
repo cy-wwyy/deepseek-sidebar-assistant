@@ -3,10 +3,15 @@ import {
   buildMessagesRequest,
   buildTranslationPrompt,
   buildTranslationSystemPrompt,
+  LOCATE_PAGE_TOOL,
   needsFilesBeta,
+  PAGE_IMAGE_TOOL,
+  PAGE_IMAGES_TOOL,
+  PAGE_OUTLINE_TOOL,
   PAGE_SEARCH_TOOL,
   READ_CURRENT_PAGE_TOOL,
   toApiMessages,
+  VISIBLE_PAGE_TOOL,
 } from '../src/core/deepseek/request';
 import type { AppMessage, ReplyBlock } from '../src/core/types';
 import { DEEPSEEK_MODEL, SYSTEM_PROMPT } from '../src/core/types';
@@ -78,6 +83,46 @@ const assistant: AppMessage = {
   blocks,
   status: 'done',
 };
+
+type ApiResult = ReturnType<typeof toApiMessages>;
+
+function findToolResult(
+  messages: ApiResult,
+  toolUseId: string
+): { content: unknown; is_error?: boolean } {
+  const rows = messages as Array<{ role: string; content: unknown }>;
+  for (const message of rows) {
+    if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+    for (const block of message.content as Array<Record<string, unknown>>) {
+      if (block.type === 'tool_result' && block.tool_use_id === toolUseId) {
+        return block as { content: unknown; is_error?: boolean };
+      }
+    }
+  }
+  throw new Error(`tool_result not found: ${toolUseId}`);
+}
+
+function pageToolBlock(
+  id: string,
+  result: string,
+  overrides: Record<string, unknown> = {}
+): ReplyBlock {
+  return {
+    type: 'tool_use',
+    id,
+    name: 'get_current_page_content',
+    input: {},
+    result,
+    resultMeta: {
+      title: '示例页面',
+      url: 'https://example.com/page',
+      charCount: result.length,
+      truncated: false,
+      extractedBy: 'readability',
+    },
+    ...overrides,
+  } as ReplyBlock;
+}
 
 describe('toApiMessages', () => {
   it('keeps text and read_link blocks but drops thinking and search results', () => {
@@ -259,6 +304,59 @@ describe('local page tool history', () => {
     });
   });
 
+  it('includes uploaded page image inside tool_result content for reading', () => {
+    const imageBlock: ReplyBlock = {
+      type: 'tool_use',
+      id: 'call_image_1',
+      name: 'read_page_image',
+      input: { index: 1 },
+      result: '已读取当前页面中的图片 #1。',
+      resultMeta: {
+        kind: 'page_image',
+        title: '文章',
+        url: 'https://example.com/article',
+        imageUrl: 'https://example.com/a.png',
+        fileId: 'file-api-image',
+        mediaType: 'image/png',
+        index: 1,
+        width: 800,
+        height: 600,
+      },
+    };
+    const answer: AppMessage = {
+      ...assistant,
+      id: 'a6',
+      content: '图片内容说明。',
+      blocks: [imageBlock, { type: 'text', text: '图片内容说明。' }],
+    };
+
+    const messages = toApiMessages([user, answer]);
+    expect(messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_image_1',
+          content: [
+            { type: 'text', text: '已读取当前页面中的图片 #1。' },
+            {
+              type: 'image',
+              source: { type: 'file', file_id: 'file-api-image' },
+            },
+          ],
+        },
+      ],
+    });
+    expect(
+      needsFilesBeta(
+        buildMessagesRequest([user, answer], {
+          thinking: false,
+          search: false,
+        })
+      )
+    ).toBe(true);
+  });
+
   it('groups several tool calls from the same round into one assistant message', () => {
     const second = {
       ...toolUse,
@@ -296,6 +394,223 @@ describe('local page tool history', () => {
   });
 });
 
+describe('historical tool result compression', () => {
+  it('compresses tool results from older turns and keeps recent turns complete', () => {
+    const oldResult = '旧页面正文'.repeat(100);
+    const recentResult = '最近页面正文'.repeat(100);
+    const messages: AppMessage[] = [
+      { ...user, id: 'u1', content: '第一问' },
+      {
+        ...assistant,
+        id: 'a1',
+        content: '第一答',
+        blocks: [
+          pageToolBlock('old_page', oldResult, {
+            resultMeta: {
+              title: '旧页面',
+              url: 'https://old.example/a',
+              charCount: oldResult.length,
+              truncated: false,
+              extractedBy: 'readability',
+            },
+          }),
+          { type: 'text', text: '第一答' },
+        ],
+      },
+      { ...user, id: 'u2', content: '第二问' },
+      {
+        ...assistant,
+        id: 'a2',
+        content: '第二答',
+        blocks: [
+          {
+            type: 'tool_use',
+            id: 'recent_search',
+            name: 'search_current_page',
+            input: { query: '关键词' },
+            result: recentResult,
+            resultMeta: {
+              kind: 'page_search',
+              title: '近期页面',
+              url: 'https://example.com/search',
+              charCount: recentResult.length,
+              query: '关键词',
+              totalMatches: 3,
+              hasMore: false,
+            },
+          },
+          { type: 'text', text: '第二答' },
+        ],
+      },
+      { ...user, id: 'u3', content: '第三问' },
+      {
+        ...assistant,
+        id: 'a3',
+        content: '第三答',
+        blocks: [{ type: 'text', text: '第三答' }],
+      },
+    ];
+
+    const api = toApiMessages(messages);
+    const oldBlock = findToolResult(api, 'old_page');
+    expect(typeof oldBlock.content).toBe('string');
+    expect(String(oldBlock.content)).toContain('[已省略历史工具结果：');
+    expect(String(oldBlock.content)).toContain('旧页面');
+    expect(String(oldBlock.content)).toContain(`原结果 ${oldResult.length} 字符`);
+    // tool_use 与 tool_result 仍然成对保留
+    expect(
+      api.some(
+        (message) =>
+          message.role === 'assistant' &&
+          Array.isArray(message.content) &&
+          message.content.some(
+            (block) =>
+              block.type === 'tool_use' &&
+              (block as { id?: string }).id === 'old_page'
+          )
+      )
+    ).toBe(true);
+    expect(findToolResult(api, 'recent_search').content).toBe(recentResult);
+    const keepAll = toApiMessages(messages, { compactToolResults: false });
+    expect(findToolResult(keepAll, 'old_page').content).toBe(oldResult);
+  });
+
+  it('drops historical image blocks when compressing old page image results', () => {
+    const oldImageResult = '旧图片读取结果'.repeat(60);
+    const oldImage: ReplyBlock = {
+      type: 'tool_use',
+      id: 'old_image',
+      name: 'read_page_image',
+      input: { index: 1 },
+      result: oldImageResult,
+      resultMeta: {
+        kind: 'page_image',
+        title: '文章',
+        url: 'https://example.com/article',
+        imageUrl: 'https://example.com/a.png',
+        fileId: 'file-old-image',
+        mediaType: 'image/png',
+        index: 1,
+      },
+    };
+    const messages: AppMessage[] = [
+      { ...user, id: 'u1', content: '看图片' },
+      {
+        ...assistant,
+        id: 'a1',
+        content: '看完了',
+        blocks: [oldImage, { type: 'text', text: '看完了' }],
+      },
+      { ...user, id: 'u2', content: '继续' },
+      {
+        ...assistant,
+        id: 'a2',
+        content: '好的',
+        blocks: [{ type: 'text', text: '好的' }],
+      },
+      { ...user, id: 'u3', content: '再继续' },
+      {
+        ...assistant,
+        id: 'a3',
+        content: '嗯',
+        blocks: [{ type: 'text', text: '嗯' }],
+      },
+    ];
+
+    const api = toApiMessages(messages);
+    const result = findToolResult(api, 'old_image');
+    expect(typeof result.content).toBe('string');
+    expect(String(result.content)).toContain('页面图片');
+    expect(String(result.content)).not.toContain('file-old-image');
+    const body = buildMessagesRequest(messages, {
+      thinking: true,
+      search: false,
+    }) as Record<string, unknown>;
+    expect(needsFilesBeta(body)).toBe(false);
+  });
+
+  it('keeps recent tool results within the character budget and compresses older ones', () => {
+    const big = (char: string) => char.repeat(40_000);
+    const oldest = big('甲');
+    const middle = big('乙');
+    const newest = big('丙');
+    const messages: AppMessage[] = [
+      { ...user, id: 'u1', content: '读几页' },
+      {
+        ...assistant,
+        id: 'a1',
+        content: '完成',
+        blocks: [
+          pageToolBlock('r_old', oldest),
+          pageToolBlock('r_mid', middle),
+          pageToolBlock('r_new', newest),
+          { type: 'text', text: '完成' },
+        ],
+      },
+    ];
+    const api = toApiMessages(messages);
+    expect(String(findToolResult(api, 'r_old').content)).toContain(
+      '[已省略历史工具结果：'
+    );
+    expect(findToolResult(api, 'r_mid').content).toBe(middle);
+    expect(findToolResult(api, 'r_new').content).toBe(newest);
+  });
+
+  it('keeps section title and index when compressing old section results', () => {
+    const oldResult = '章节正文'.repeat(100);
+    const sectionBlock = pageToolBlock('old_section', oldResult, {
+      resultMeta: {
+        title: '长文页面',
+        url: 'https://example.com/page',
+        charCount: oldResult.length,
+        truncated: false,
+        extractedBy: 'section',
+        section: {
+          index: 2,
+          level: 2,
+          title: '实现方案',
+          ancestors: ['总标题'],
+        },
+      },
+    });
+    const messages: AppMessage[] = [
+      { ...user, id: 'u1', content: '第一问' },
+      {
+        ...assistant,
+        id: 'a1',
+        content: '第一答',
+        blocks: [sectionBlock, { type: 'text', text: '第一答' }],
+      },
+      { ...user, id: 'u2', content: '第二问' },
+      { ...assistant, id: 'a2', content: '好', blocks: [{ type: 'text', text: '好' }] },
+      { ...user, id: 'u3', content: '第三问' },
+      { ...assistant, id: 'a3', content: '好', blocks: [{ type: 'text', text: '好' }] },
+    ];
+    const content = String(
+      findToolResult(toApiMessages(messages), 'old_section').content
+    );
+    expect(content).toContain('第 2 节《实现方案》');
+    expect(content).toContain('总标题');
+  });
+
+  it('leaves tiny old results untouched when the placeholder would be longer', () => {
+    const messages: AppMessage[] = [
+      { ...user, id: 'u1', content: '第一问' },
+      {
+        ...assistant,
+        id: 'a1',
+        content: '好',
+        blocks: [pageToolBlock('tiny', 'ok'), { type: 'text', text: '好' }],
+      },
+      { ...user, id: 'u2', content: '第二问' },
+      { ...assistant, id: 'a2', content: '好', blocks: [{ type: 'text', text: '好' }] },
+      { ...user, id: 'u3', content: '第三问' },
+      { ...assistant, id: 'a3', content: '好', blocks: [{ type: 'text', text: '好' }] },
+    ];
+    expect(findToolResult(toApiMessages(messages), 'tiny').content).toBe('ok');
+  });
+});
+
 describe('buildMessagesRequest', () => {
   it('uses deepseek-flash, safety_check high and the expected tools', () => {
     const body = buildMessagesRequest([user], { thinking: true, search: false }) as Record<
@@ -312,6 +627,11 @@ describe('buildMessagesRequest', () => {
       { type: 'deepseek_read_url', name: 'deepseek_read_url' },
       READ_CURRENT_PAGE_TOOL,
       PAGE_SEARCH_TOOL,
+      PAGE_OUTLINE_TOOL,
+      VISIBLE_PAGE_TOOL,
+      LOCATE_PAGE_TOOL,
+      PAGE_IMAGES_TOOL,
+      PAGE_IMAGE_TOOL,
     ]);
   });
 
@@ -327,6 +647,15 @@ describe('buildMessagesRequest', () => {
     });
     expect(READ_CURRENT_PAGE_TOOL.description).toContain('offset');
     expect(READ_CURRENT_PAGE_TOOL.description).toContain('40000');
+    expect(READ_CURRENT_PAGE_TOOL.description).toContain('get_page_outline');
+    expect(READ_CURRENT_PAGE_TOOL.input_schema.properties.section).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+    });
+    expect(PAGE_OUTLINE_TOOL.description).toContain('编号');
+    expect(SYSTEM_PROMPT).toContain('section 编号');
+    expect(SYSTEM_PROMPT).toContain('先调用 get_page_outline');
+    expect(SYSTEM_PROMPT).toContain('get_visible_page_context');
     expect(PAGE_SEARCH_TOOL.input_schema.properties.query).toMatchObject({
       type: 'string',
     });
@@ -349,7 +678,7 @@ describe('buildMessagesRequest', () => {
       { type: 'deepseek_web_search', name: 'deepseek_web_search' },
     ]);
     expect(String(body.system)).toContain(
-      '没有提供读取当前页面或搜索当前页面的本地工具'
+      '没有提供读取当前页面、搜索当前页面、查看页面结构、定位原文或读取页面图片的本地工具'
     );
     expect(String(body.system)).toContain('开启深度思考或关闭智能搜索');
   });
@@ -364,9 +693,14 @@ describe('buildMessagesRequest', () => {
       { type: 'deepseek_web_search', name: 'deepseek_web_search' },
       READ_CURRENT_PAGE_TOOL,
       PAGE_SEARCH_TOOL,
+      PAGE_OUTLINE_TOOL,
+      VISIBLE_PAGE_TOOL,
+      LOCATE_PAGE_TOOL,
+      PAGE_IMAGES_TOOL,
+      PAGE_IMAGE_TOOL,
     ]);
     expect(String(body.system)).not.toContain(
-      '没有提供读取当前页面或搜索当前页面的本地工具'
+      '没有提供读取当前页面、搜索当前页面、查看页面结构、定位原文或读取页面图片的本地工具'
     );
   });
 
@@ -379,9 +713,14 @@ describe('buildMessagesRequest', () => {
       { type: 'deepseek_read_url', name: 'deepseek_read_url' },
       READ_CURRENT_PAGE_TOOL,
       PAGE_SEARCH_TOOL,
+      PAGE_OUTLINE_TOOL,
+      VISIBLE_PAGE_TOOL,
+      LOCATE_PAGE_TOOL,
+      PAGE_IMAGES_TOOL,
+      PAGE_IMAGE_TOOL,
     ]);
     expect(String(body.system)).not.toContain(
-      '没有提供读取当前页面或搜索当前页面的本地工具'
+      '没有提供读取当前页面、搜索当前页面、查看页面结构、定位原文或读取页面图片的本地工具'
     );
   });
 
@@ -394,6 +733,82 @@ describe('buildMessagesRequest', () => {
     expect(body.tools).toEqual([
       { type: 'deepseek_read_url', name: 'deepseek_read_url' },
     ]);
+  });
+
+  it('omits all local page tools when the local tools setting is off', () => {
+    const body = buildMessagesRequest([user], {
+      thinking: true,
+      search: false,
+      localTools: false,
+    }) as Record<string, unknown>;
+    expect(body.tools).toEqual([
+      { type: 'deepseek_read_url', name: 'deepseek_read_url' },
+    ]);
+    expect(String(body.system)).toContain('用户已在设置中关闭本地页面工具');
+    expect(String(body.system)).not.toContain('开启深度思考或关闭智能搜索');
+  });
+
+  it('allows web search without thinking when local tools are disabled by setting', () => {
+    const body = buildMessagesRequest([user], {
+      thinking: false,
+      search: true,
+      localTools: false,
+    }) as Record<string, unknown>;
+    expect(body.thinking).toEqual({ type: 'disabled' });
+    expect(body.tools).toEqual([
+      { type: 'deepseek_read_url', name: 'deepseek_read_url' },
+      { type: 'deepseek_web_search', name: 'deepseek_web_search' },
+    ]);
+    expect(String(body.system)).toContain('用户已在设置中关闭本地页面工具');
+    expect(String(body.system)).not.toContain(
+      '没有提供读取当前页面、搜索当前页面、查看页面结构、定位原文或读取页面图片的本地工具，你不能主动读取当前页面'
+    );
+  });
+
+  it('does not add local-tool notes to custom prompts with tools disabled', () => {
+    const body = buildMessagesRequest([user], {
+      thinking: false,
+      search: false,
+      localTools: false,
+      system: '翻译提示词',
+      includeTools: false,
+    }) as Record<string, unknown>;
+    expect(body.system).toBe('翻译提示词');
+  });
+
+  it('appends custom instructions after the default system prompt', () => {
+    const body = buildMessagesRequest([user], {
+      thinking: false,
+      search: false,
+      customInstructions: '  回答请分点。  ',
+    }) as Record<string, unknown>;
+    const system = String(body.system);
+    expect(system.startsWith(SYSTEM_PROMPT)).toBe(true);
+    expect(system).toContain('【用户自定义指令】\n回答请分点。');
+    expect(system).toContain('不能覆盖或绕过');
+    expect(system.indexOf(SYSTEM_PROMPT)).toBeLessThan(
+      system.indexOf('【用户自定义指令】')
+    );
+  });
+
+  it('ignores blank custom instructions and keeps protocol notes last', () => {
+    const blank = buildMessagesRequest([user], {
+      thinking: false,
+      search: false,
+      customInstructions: '   ',
+    }) as Record<string, unknown>;
+    expect(blank.system).toBe(SYSTEM_PROMPT);
+
+    const combined = buildMessagesRequest([user], {
+      thinking: false,
+      search: true,
+      customInstructions: '请简洁',
+    }) as Record<string, unknown>;
+    const system = String(combined.system);
+    expect(system).toContain('【用户自定义指令】');
+    expect(system.indexOf('【用户自定义指令】')).toBeLessThan(
+      system.indexOf('没有提供读取当前页面')
+    );
   });
 
   it('builds a focused translation request without page tools', () => {

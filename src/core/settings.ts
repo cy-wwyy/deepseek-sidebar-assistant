@@ -1,3 +1,8 @@
+import {
+  createPresetPromptTemplates,
+  sanitizeCustomInstructions,
+  sanitizePromptTemplates,
+} from './prompts';
 import { settingsWriteQueue } from './settingsQueue';
 import {
   DEEPSEEK_MODEL,
@@ -18,6 +23,10 @@ export const SETTINGS_KEY = 'deepseekSidebarSettings';
 const DEFAULT_SETTINGS: DeepSeekSettings = {
   thinking: false,
   search: false,
+  localTools: true,
+  followUpSuggestions: true,
+  customInstructions: '',
+  promptTemplates: [],
   translateTarget: '简体中文',
 };
 
@@ -27,6 +36,15 @@ async function readSettingsRaw(): Promise<DeepSeekSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...value,
+    // 旧版本没有该字段时默认开启本地页面工具。
+    localTools: value?.localTools !== false,
+    followUpSuggestions: value?.followUpSuggestions !== false,
+    customInstructions: sanitizeCustomInstructions(value?.customInstructions),
+    // 尚未保存过模板字段时使用内置预设；用户主动清空保存的 [] 会继续保持为空。
+    promptTemplates:
+      value?.promptTemplates === undefined
+        ? createPresetPromptTemplates()
+        : sanitizePromptTemplates(value.promptTemplates),
   };
 }
 
@@ -43,6 +61,10 @@ function toSettingsStatus(
     configured: Boolean(settings.apiKey?.trim()),
     thinking: settings.thinking,
     search: settings.search,
+    localTools: settings.localTools !== false,
+    followUpSuggestions: settings.followUpSuggestions !== false,
+    customInstructions: settings.customInstructions,
+    promptTemplates: settings.promptTemplates,
     translateTarget: settings.translateTarget,
     displayMode: ui.displayMode,
     selectionToolbar: ui.selectionToolbar,
@@ -72,6 +94,20 @@ export function saveSettings(patch: SettingsSavePatch): Promise<SettingsStatus> 
     }
     if (typeof patch.search === 'boolean') {
       next.search = patch.search;
+    }
+    if (typeof patch.localTools === 'boolean') {
+      next.localTools = patch.localTools;
+    }
+    if (typeof patch.followUpSuggestions === 'boolean') {
+      next.followUpSuggestions = patch.followUpSuggestions;
+    }
+    if (typeof patch.customInstructions === 'string') {
+      next.customInstructions = sanitizeCustomInstructions(
+        patch.customInstructions
+      );
+    }
+    if (Array.isArray(patch.promptTemplates)) {
+      next.promptTemplates = sanitizePromptTemplates(patch.promptTemplates);
     }
     if (typeof patch.translateTarget === 'string' && patch.translateTarget.trim()) {
       next.translateTarget = patch.translateTarget.trim();

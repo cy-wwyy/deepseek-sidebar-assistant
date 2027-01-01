@@ -106,6 +106,14 @@ export function IconClose(props: IconProps) {
   );
 }
 
+export function IconChevronUp(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m6 15 6-6 6 6" />
+    </Icon>
+  );
+}
+
 export function IconChevronDown(props: IconProps) {
   return (
     <Icon {...props}>
@@ -184,6 +192,32 @@ export function IconScreenshot(props: IconProps) {
     <Icon {...props}>
       <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2L10 4h4l1.5 2h2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8Z" />
       <circle cx="12" cy="12.5" r="3" />
+    </Icon>
+  );
+}
+
+export function IconPin(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9 4h6l-1 5 3 3H7l3-3-1-5Z" />
+      <path d="M12 12v8" />
+    </Icon>
+  );
+}
+
+export function IconBookmark(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6 4h12v16l-6-4-6 4V4z" />
+    </Icon>
+  );
+}
+
+export function IconEdit(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
+      <path d="M13.5 6.5l4 4" />
     </Icon>
   );
 }

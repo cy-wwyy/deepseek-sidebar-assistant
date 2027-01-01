@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { MAX_EXCERPT_NOTE_CHARS } from '../core/excerpts';
 import { createId } from '../core/id';
 import { MAX_SELECTION_TEXT_CHARS } from '../core/page';
 import * as rpc from '../core/rpc';
 import type { UiSettings } from '../core/uiSettings';
-import type { PendingSelection, PendingSelectionAction } from '../core/types';
+import type {
+  ExcerptAddResult,
+  PendingSelection,
+  PendingSelectionAction,
+} from '../core/types';
 import { FloatingIcon } from './FloatingIcon';
 import { FloatingWindow } from './FloatingWindow';
+import { IconBookmark, IconClose } from './icons';
 import { SelectionToolbar } from './SelectionToolbar';
 
 export function ContentOverlay() {
@@ -15,6 +21,15 @@ export function ContentOverlay() {
   const [notice, setNotice] = useState<string | null>(null);
   const previousMode = useRef<UiSettings['displayMode'] | null>(null);
   const noticeTimer = useRef<number | null>(null);
+  const [excerptResult, setExcerptResult] = useState<ExcerptAddResult | null>(
+    null
+  );
+  const [excerptNoteOpen, setExcerptNoteOpen] = useState(false);
+  const [excerptNoteDraft, setExcerptNoteDraft] = useState('');
+  const [excerptNoteSaving, setExcerptNoteSaving] = useState(false);
+  const excerptTimer = useRef<number | null>(null);
+  const excerptRequestSeq = useRef(0);
+  const excerptSavingRef = useRef(false);
 
   const showNotice = (message: string) => {
     setNotice(message);
@@ -75,8 +90,100 @@ export function ContentOverlay() {
         window.clearTimeout(noticeTimer.current);
         noticeTimer.current = null;
       }
+      if (excerptTimer.current !== null) {
+        window.clearTimeout(excerptTimer.current);
+        excerptTimer.current = null;
+      }
     };
   }, []);
+
+  const clearExcerptTimer = () => {
+    if (excerptTimer.current !== null) {
+      window.clearTimeout(excerptTimer.current);
+      excerptTimer.current = null;
+    }
+  };
+
+  const scheduleExcerptDismiss = (delay: number) => {
+    clearExcerptTimer();
+    excerptTimer.current = window.setTimeout(() => {
+      excerptTimer.current = null;
+      setExcerptResult(null);
+      setExcerptNoteOpen(false);
+      setExcerptNoteDraft('');
+      setExcerptNoteSaving(false);
+    }, delay);
+  };
+
+  const dismissExcerptCard = () => {
+    excerptRequestSeq.current += 1;
+    clearExcerptTimer();
+    setExcerptResult(null);
+    setExcerptNoteOpen(false);
+    setExcerptNoteDraft('');
+    setExcerptNoteSaving(false);
+    excerptSavingRef.current = false;
+  };
+
+  const handleExcerpt = (text: string, page: { title: string; url: string }) => {
+    if (!text.trim()) return;
+    if (text.length > MAX_SELECTION_TEXT_CHARS) {
+      showNotice(
+        `选中的文字过长（最多 ${MAX_SELECTION_TEXT_CHARS} 字），请分段后重试`
+      );
+      return;
+    }
+    const seq = ++excerptRequestSeq.current;
+    void rpc
+      .addExcerpt({ text, page })
+      .then((result) => {
+        if (seq !== excerptRequestSeq.current) return;
+        setExcerptResult(result);
+        setExcerptNoteOpen(false);
+        setExcerptNoteDraft('');
+        setExcerptNoteSaving(false);
+        scheduleExcerptDismiss(result.created ? 6000 : 5000);
+      })
+      .catch((error: unknown) => {
+        if (seq !== excerptRequestSeq.current) return;
+        showNotice(rpc.friendlyRpcError(error));
+      });
+  };
+
+  const openExcerptNoteEditor = () => {
+    clearExcerptTimer();
+    setExcerptNoteOpen(true);
+    setExcerptNoteDraft('');
+  };
+
+  const saveExcerptNote = async () => {
+    if (!excerptResult || excerptSavingRef.current) return;
+    const text = excerptNoteDraft.trim();
+    if (!text) return;
+    const seq = excerptRequestSeq.current;
+    const target = excerptResult;
+    excerptSavingRef.current = true;
+    setExcerptNoteSaving(true);
+    try {
+      const updated = await rpc.addExcerptNote(target.excerpt.id, text);
+      if (seq !== excerptRequestSeq.current) return;
+      setExcerptResult((current) =>
+        current ? { ...current, excerpt: updated } : current
+      );
+      setExcerptNoteOpen(false);
+      setExcerptNoteDraft('');
+      scheduleExcerptDismiss(4500);
+    } catch (error) {
+      if (seq === excerptRequestSeq.current) {
+        showNotice(rpc.friendlyRpcError(error));
+      }
+    } finally {
+      excerptSavingRef.current = false;
+      if (seq === excerptRequestSeq.current) {
+        setExcerptNoteSaving(false);
+      }
+    }
+  };
 
   const handleSelectionAction = (
     action: PendingSelectionAction,
@@ -127,12 +234,114 @@ export function ContentOverlay() {
       <SelectionToolbar
         enabled={uiSettings.selectionToolbar}
         onAction={handleSelectionAction}
+        onExcerpt={handleExcerpt}
         translateOptions={{
           codeDirect: uiSettings.translateCode,
           useContext: uiSettings.translateContext,
           contextChars: uiSettings.translateContextChars,
         }}
       />
+      {excerptResult ? (
+        <div className="ds-excerpt-card" role="status">
+          <div className="ds-excerpt-card-head">
+            <span className="ds-excerpt-card-icon" aria-hidden="true">
+              <IconBookmark size={13} />
+            </span>
+            <span className="ds-excerpt-card-title">
+              {excerptResult.created ? '已摘录' : '这段内容已摘录'}
+              {excerptResult.excerpt.notes.length > 0
+                ? ` · 共 ${excerptResult.excerpt.notes.length} 条笔记`
+                : ''}
+            </span>
+            <button
+              type="button"
+              className="ds-excerpt-card-close"
+              aria-label="关闭"
+              disabled={excerptNoteSaving}
+              onClick={dismissExcerptCard}
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+          {excerptNoteOpen ? (
+            <div className="ds-excerpt-note-editor">
+              <textarea
+                className="ds-excerpt-note-input"
+                rows={3}
+                autoFocus
+                maxLength={MAX_EXCERPT_NOTE_CHARS}
+                value={excerptNoteDraft}
+                placeholder="写下你的笔记（可选）"
+                aria-label="摘录笔记"
+                onChange={(event) => setExcerptNoteDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (
+                    event.key === 'Enter' &&
+                    (event.metaKey || event.ctrlKey)
+                  ) {
+                    event.preventDefault();
+                    void saveExcerptNote();
+                  } else if (event.key === 'Escape') {
+                    if (excerptSavingRef.current) return;
+                    event.preventDefault();
+                    setExcerptNoteOpen(false);
+                    setExcerptNoteDraft('');
+                    scheduleExcerptDismiss(3000);
+                  }
+                }}
+              />
+              <div className="ds-excerpt-card-actions">
+                <button
+                  type="button"
+                  className="ds-button ds-button-small"
+                  disabled={excerptNoteSaving}
+                  onClick={() => {
+                    if (excerptSavingRef.current) return;
+                    setExcerptNoteOpen(false);
+                    setExcerptNoteDraft('');
+                    scheduleExcerptDismiss(3000);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ds-button ds-button-small ds-button-primary"
+                  disabled={excerptNoteSaving || !excerptNoteDraft.trim()}
+                  onClick={() => void saveExcerptNote()}
+                >
+                  {excerptNoteSaving ? '保存中…' : '保存笔记'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="ds-excerpt-card-actions">
+              <button
+                type="button"
+                className="ds-button ds-button-small"
+                onClick={openExcerptNoteEditor}
+              >
+                {excerptResult.excerpt.notes.length > 0
+                  ? '再写一条笔记'
+                  : '写笔记'}
+              </button>
+              <button
+                type="button"
+                className="ds-button ds-button-small"
+                onClick={() => {
+                  dismissExcerptCard();
+                  void rpc.openExcerptsPage().catch((error: unknown) => {
+                    showNotice(rpc.friendlyRpcError(error));
+                  });
+                }}
+              >
+                查看全部
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
       {notice ? (
         <div className="ds-toast" role="status">
           {notice}

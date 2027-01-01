@@ -1,4 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  applyPromptTemplate,
+  filterPromptTemplates,
+  filterSlashCommands,
+  findSlashTrigger,
+  SLASH_COMMANDS,
+  type PromptTemplate,
+  type SlashCommand,
+} from '../core/prompts';
 import { useSidebarStore } from '../ui/store';
 import {
   IconClose,
@@ -9,13 +18,17 @@ import {
   IconTrash,
 } from './icons';
 
+const EMPTY_PROMPT_TEMPLATES: PromptTemplate[] = [];
+
 export function Composer() {
   const draft = useSidebarStore((state) => state.draft);
   const active = useSidebarStore((state) => state.active);
   const quote = useSidebarStore((state) => state.quote);
   const streaming = useSidebarStore((state) => state.streaming);
   const setDraft = useSidebarStore((state) => state.setDraft);
+  const newChat = useSidebarStore((state) => state.newChat);
   const clearContext = useSidebarStore((state) => state.clearContext);
+  const showToast = useSidebarStore((state) => state.showToast);
   const clearQuote = useSidebarStore((state) => state.clearQuote);
   const send = useSidebarStore((state) => state.send);
   const stop = useSidebarStore((state) => state.stop);
@@ -24,7 +37,15 @@ export function Composer() {
   const screenshotLoading = useSidebarStore((state) => state.screenshotLoading);
   const captureScreenshot = useSidebarStore((state) => state.captureScreenshot);
   const removeScreenshot = useSidebarStore((state) => state.removeScreenshot);
+  const templates = useSidebarStore(
+    (state) => state.settings?.promptTemplates ?? EMPTY_PROMPT_TEMPLATES
+  );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const [caret, setCaret] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const pendingCaretRef = useRef<number | null>(null);
 
   const resizeTextarea = () => {
     const textarea = textareaRef.current;
@@ -67,6 +88,119 @@ export function Composer() {
       textareaRef.current?.focus({ preventScroll: true });
     }
   }, [focusTick]);
+
+  useEffect(() => {
+    if (pendingCaretRef.current === null) return;
+    const next = pendingCaretRef.current;
+    pendingCaretRef.current = null;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus();
+    textarea.setSelectionRange(next, next);
+    setCaret(next);
+  }, [draft]);
+
+  const slashTrigger = menuDismissed
+    ? null
+    : findSlashTrigger(draft, caret);
+  const commandItems = slashTrigger
+    ? filterSlashCommands(SLASH_COMMANDS, slashTrigger.query)
+    : [];
+  const filteredTemplates =
+    slashTrigger && templates.length > 0
+      ? filterPromptTemplates(templates, slashTrigger.query)
+      : [];
+  const menuItems: Array<
+    | { kind: 'command'; key: string; command: SlashCommand }
+    | { kind: 'template'; key: string; template: PromptTemplate }
+  > = [
+    ...commandItems.map((command) => ({
+      kind: 'command' as const,
+      key: `command:${command.id}`,
+      command,
+    })),
+    ...filteredTemplates.map((template) => ({
+      kind: 'template' as const,
+      key: `template:${template.id}`,
+      template,
+    })),
+  ];
+  const slashMenuOpen = slashTrigger !== null && menuItems.length > 0;
+  const safeActiveIndex = Math.min(
+    activeIndex,
+    Math.max(0, menuItems.length - 1)
+  );
+
+  useEffect(() => {
+    if (!slashMenuOpen) return;
+    const activeItem = slashMenuRef.current?.querySelector<HTMLElement>(
+      `#ds-slash-option-${safeActiveIndex}`
+    );
+    activeItem?.scrollIntoView({ block: 'nearest' });
+  }, [slashMenuOpen, safeActiveIndex]);
+
+  const insertTemplate = (template: PromptTemplate) => {
+    if (!slashTrigger) return;
+    const result = applyPromptTemplate(
+      draft,
+      slashTrigger.start,
+      caret,
+      template.content
+    );
+    pendingCaretRef.current = result.caret;
+    setCaret(result.caret);
+    setActiveIndex(0);
+    setMenuDismissed(false);
+    setDraft(result.value);
+  };
+
+  const requestClearContext = () => {
+    if (streaming) {
+      showToast('正在生成回复，请稍后再清空上下文');
+      return;
+    }
+    if (!active) {
+      showToast('当前没有可清空的对话');
+      return;
+    }
+    if (
+      window.confirm(
+        '清空上下文并删除当前对话？\n\n当前对话会从历史记录中移除，其他对话不受影响；输入区草稿、引用和截图也会清空。'
+      )
+    ) {
+      void clearContext();
+    }
+  };
+
+  const executeCommand = (command: SlashCommand) => {
+    if (!slashTrigger) return;
+    setActiveIndex(0);
+    setMenuDismissed(true);
+    if (command.id === 'new') {
+      if (streaming) {
+        showToast('正在生成回复，请稍后再新建会话');
+        return;
+      }
+      newChat();
+      textareaRef.current?.focus();
+      return;
+    }
+    // /clear 复用删除按钮的校验/确认/清空逻辑；成功时由 clearContext 清空草稿，
+    // 取消或失败时保留输入框内容，避免丢失用户已写文字。
+    requestClearContext();
+  };
+
+  const selectMenuItem = (
+    item:
+      | { kind: 'command'; key: string; command: SlashCommand }
+      | { kind: 'template'; key: string; template: PromptTemplate }
+  ) => {
+    if (item.kind === 'command') {
+      executeCommand(item.command);
+    } else {
+      insertTemplate(item.template);
+    }
+  };
 
   const canSend = draft.trim().length > 0 || Boolean(screenshot) || Boolean(quote);
 
@@ -114,16 +248,105 @@ export function Composer() {
           </button>
         </div>
       ) : null}
+      {slashMenuOpen ? (
+        <div
+          ref={slashMenuRef}
+          id="ds-slash-menu"
+          className="ds-slash-menu"
+          role="listbox"
+          aria-label="指令与模板"
+        >
+          {menuItems.map((item, index) => (
+            <button
+              key={item.key}
+              id={`ds-slash-option-${index}`}
+              type="button"
+              role="option"
+              aria-selected={index === safeActiveIndex}
+              className={`ds-slash-item ${
+                index === safeActiveIndex ? 'is-active' : ''
+              }`}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => selectMenuItem(item)}
+            >
+              {item.kind === 'command' ? (
+                <>
+                  <span className="ds-slash-name">
+                    /{item.command.name}
+                    <span className="ds-slash-badge">指令</span>
+                  </span>
+                  <span className="ds-slash-preview">
+                    {item.command.description}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="ds-slash-name">/{item.template.name}</span>
+                  <span className="ds-slash-preview">
+                    {item.template.content.replace(/\s+/g, ' ').trim()}
+                  </span>
+                </>
+              )}
+            </button>
+          ))}
+          <div className="ds-slash-hint">
+            ↑↓ 选择 · Enter 确认 · Esc 关闭
+          </div>
+        </div>
+      ) : null}
       <div className="ds-composer-main">
         <textarea
           ref={textareaRef}
           className="ds-composer-input"
           value={draft}
           rows={1}
-          placeholder="请输入消息"
+          placeholder="请输入消息，输入 / 或 、 使用指令或模板"
           aria-label="消息输入框"
-          onChange={(event) => setDraft(event.target.value)}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={slashMenuOpen}
+          aria-controls={slashMenuOpen ? 'ds-slash-menu' : undefined}
+          aria-activedescendant={
+            slashMenuOpen ? `ds-slash-option-${safeActiveIndex}` : undefined
+          }
+          onChange={(event) => {
+            const value = event.target.value;
+            setDraft(value);
+            setCaret(event.target.selectionStart ?? value.length);
+            setActiveIndex(0);
+            setMenuDismissed(false);
+          }}
+          onSelect={(event) =>
+            setCaret(event.currentTarget.selectionStart ?? 0)
+          }
+          onFocus={() => setMenuDismissed(false)}
+          onBlur={() => setMenuDismissed(true)}
           onKeyDown={(event) => {
+            if (slashMenuOpen && !event.nativeEvent.isComposing) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setActiveIndex((safeActiveIndex + 1) % menuItems.length);
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setActiveIndex(
+                  (safeActiveIndex - 1 + menuItems.length) % menuItems.length
+                );
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setMenuDismissed(true);
+                return;
+              }
+              if (event.key === 'Enter' || event.key === 'Tab') {
+                event.preventDefault();
+                const item = menuItems[safeActiveIndex] ?? menuItems[0];
+                if (item) selectMenuItem(item);
+                return;
+              }
+            }
             if (
               event.key === 'Enter' &&
               !event.shiftKey &&
@@ -142,15 +365,7 @@ export function Composer() {
               title="清空上下文"
               aria-label="清空上下文"
               disabled={streaming}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    '清空上下文并删除当前对话？\n\n当前对话会从历史记录中移除，其他对话不受影响；输入区草稿、引用和截图也会清空。'
-                  )
-                ) {
-                  void clearContext();
-                }
-              }}
+              onClick={requestClearContext}
             >
               <IconTrash size={14} />
             </button>

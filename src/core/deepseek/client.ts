@@ -179,10 +179,15 @@ export async function* streamDeepSeekResponse(
     switch (type) {
       case 'message_start': {
         const message = payload.message as Record<string, unknown> | undefined;
+        const usage =
+          typeof message?.usage === 'object' && message.usage !== null
+            ? (message.usage as Record<string, unknown>)
+            : undefined;
         yield {
           type: 'start',
           messageId: typeof message?.id === 'string' ? message.id : undefined,
           model: typeof message?.model === 'string' ? message.model : undefined,
+          ...(usage ? { usage } : {}),
         };
         break;
       }

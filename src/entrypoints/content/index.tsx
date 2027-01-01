@@ -1,11 +1,31 @@
 import { createRoot } from 'react-dom/client';
 import { ContentOverlay } from '../../components/ContentOverlay';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { PageSearchValidationError } from '../../core/page';
+import {
+  MAX_LOCATE_TEXT_CHARS,
+  PageSearchValidationError,
+} from '../../core/page';
 import {
   extractPageFromDocument,
   searchPageFromDocument,
 } from '../../lib/extractPage';
+import {
+  extractPageImages,
+  findPageImage,
+  resolveInlineImageDataUrl,
+} from '../../lib/pageImages';
+import {
+  locateTextInDocument,
+  revealElementInDocument,
+} from '../../lib/pageLocate';
+import {
+  extractPageOutline,
+  extractVisiblePageContext,
+  findOutlineHeading,
+  sectionOutlineError,
+  type OutlineSnapshot,
+} from '../../lib/pageStructure';
+import { isSamePageUrl } from '../../lib/url';
 import '../../styles/app.css';
 import '../../styles/content.css';
 
@@ -28,6 +48,7 @@ export default defineContentScript({
     scope.__deepseekSidebarContentLoaded = true;
 
     let uiHidden = false;
+    let lastOutline: OutlineSnapshot | null = null;
     const applyUiHidden = () => {
       const host = document.querySelector(HOST_TAG) as HTMLElement | null;
       if (host) {
@@ -38,9 +59,28 @@ export default defineContentScript({
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'page:extract') {
         try {
+          const section =
+            typeof message.section === 'number'
+              ? message.section
+              : undefined;
+          if (
+            section !== undefined &&
+            Number.isInteger(section) &&
+            section >= 1 &&
+            lastOutline
+          ) {
+            const stale = sectionOutlineError(
+              document,
+              location.href,
+              section,
+              lastOutline
+            );
+            if (stale) throw new Error(stale);
+          }
           sendResponse({
             ok: true,
             data: extractPageFromDocument({
+              ...(section !== undefined ? { section } : {}),
               offset:
                 typeof message.offset === 'number' ? message.offset : undefined,
               limit:
@@ -78,6 +118,188 @@ export default defineContentScript({
           });
         }
         return false;
+      }
+      if (message?.type === 'page:outline') {
+        try {
+          const outline = extractPageOutline(document, location.href);
+          lastOutline = { url: location.href, headings: outline.headings };
+          sendResponse({
+            ok: true,
+            data: outline,
+          });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : '读取页面结构失败',
+          });
+        }
+        return false;
+      }
+      if (message?.type === 'page:visible-context') {
+        try {
+          sendResponse({
+            ok: true,
+            data: extractVisiblePageContext(document, location.href),
+          });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error:
+              error instanceof Error ? error.message : '读取当前阅读位置失败',
+          });
+        }
+        return false;
+      }
+      if (message?.type === 'page:locate') {
+        const text = typeof message.text === 'string' ? message.text.trim() : '';
+        if (!text) {
+          sendResponse({ ok: false, error: '缺少要定位的文字' });
+          return false;
+        }
+        if (text.length > MAX_LOCATE_TEXT_CHARS) {
+          sendResponse({
+            ok: false,
+            error: `要定位的文字过长（最多 ${MAX_LOCATE_TEXT_CHARS} 字）`,
+          });
+          return false;
+        }
+        try {
+          sendResponse({
+            ok: true,
+            data: {
+              ...locateTextInDocument(document, text),
+              title: document.title,
+              url: location.href,
+            },
+          });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : '定位页面文字失败',
+          });
+        }
+        return false;
+      }
+      if (message?.type === 'page:scroll-section') {
+        const rawIndex =
+          typeof message.index === 'number' ? message.index : Number.NaN;
+        const text =
+          typeof message.text === 'string' ? message.text.trim() : '';
+        if (!Number.isInteger(rawIndex) || rawIndex < 1 || !text) {
+          sendResponse({ ok: false, error: '无效的章节定位参数' });
+          return false;
+        }
+        try {
+          const expectedUrl =
+            typeof message.expectedUrl === 'string'
+              ? message.expectedUrl.trim()
+              : '';
+          if (
+            expectedUrl &&
+            !isSamePageUrl(location.href, expectedUrl)
+          ) {
+            sendResponse({
+              ok: true,
+              data: {
+                found: false,
+                title: document.title,
+                url: location.href,
+              },
+            });
+            return false;
+          }
+          const heading = findOutlineHeading(document, rawIndex, text);
+          if (!heading) {
+            sendResponse({
+              ok: true,
+              data: {
+                found: false,
+                title: document.title,
+                url: location.href,
+              },
+            });
+            return false;
+          }
+          revealElementInDocument(document, heading);
+          sendResponse({
+            ok: true,
+            data: {
+              found: true,
+              title: document.title,
+              url: location.href,
+            },
+          });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : '目录定位失败',
+          });
+        }
+        return false;
+      }
+      if (message?.type === 'page:images') {
+        try {
+          sendResponse({
+            ok: true,
+            data: extractPageImages(document, location.href),
+          });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : '扫描页面图片失败',
+          });
+        }
+        return false;
+      }
+      if (message?.type === 'page:read-image') {
+        const rawIndex =
+          typeof message.index === 'number'
+            ? message.index
+            : typeof message.index === 'string'
+              ? Number(message.index)
+              : Number.NaN;
+        const index =
+          Number.isInteger(rawIndex) && rawIndex >= 1 ? rawIndex : undefined;
+        const url =
+          typeof message.url === 'string' && message.url.trim()
+            ? message.url.trim()
+            : undefined;
+        if (index === undefined && !url) {
+          sendResponse({
+            ok: false,
+            error: '需要提供图片序号（index）或图片 URL',
+          });
+          return false;
+        }
+        const info = findPageImage(document, location.href, { index, url });
+        if (!info) {
+          sendResponse({
+            ok: false,
+            error:
+              '未在当前页面找到指定图片，请重新调用 list_page_images 获取最新图片列表',
+          });
+          return false;
+        }
+        void (async () => {
+          try {
+            const dataUrl = await resolveInlineImageDataUrl(info.url);
+            sendResponse({
+              ok: true,
+              data: {
+                info,
+                pageTitle: document.title,
+                pageUrl: location.href,
+                ...(dataUrl ? { dataUrl } : {}),
+              },
+            });
+          } catch (error) {
+            sendResponse({
+              ok: false,
+              error: error instanceof Error ? error.message : '读取图片失败',
+            });
+          }
+        })();
+        return true;
       }
       if (message?.type === 'page:set-access') {
         // 页面访问权限被撤销/恢复后立即停用/启用扩展的页面内 UI。

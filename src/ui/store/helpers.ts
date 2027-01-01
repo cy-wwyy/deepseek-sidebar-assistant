@@ -1,32 +1,13 @@
+import { upsertConversationSummary } from '../../core/conversationList';
 import * as rpc from '../../core/rpc';
-import type {
-  AppMessage,
-  ChatConversation,
-  ConversationSummary,
-} from '../../core/types';
+import type { AppMessage, ChatConversation } from '../../core/types';
 import type { SidebarState, StoreGet } from './types';
+
+export const upsertSummary = upsertConversationSummary;
 
 export function makeTitle(text: string): string {
   const title = text.replace(/\s+/g, ' ').trim();
   return title.length > 40 ? `${title.slice(0, 40)}…` : title || '新对话';
-}
-
-function toSummary(conversation: ChatConversation): ConversationSummary {
-  return {
-    id: conversation.id,
-    title: conversation.title,
-    createdAt: conversation.createdAt,
-    updatedAt: conversation.updatedAt,
-  };
-}
-
-export function upsertSummary(
-  list: ConversationSummary[],
-  conversation: ChatConversation
-): ConversationSummary[] {
-  const summary = toSummary(conversation);
-  const rest = list.filter((item) => item.id !== conversation.id);
-  return [summary, ...rest].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function getAssistantIndex(messages: AppMessage[]): number {

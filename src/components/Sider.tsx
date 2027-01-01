@@ -1,9 +1,17 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as rpc from '../core/rpc';
-import type { ConversationSummary } from '../core/types';
+import type {
+  ConversationSearchResult,
+  ConversationSummary,
+} from '../core/types';
+import { safeHostname } from '../lib/url';
 import { useSidebarStore } from '../ui/store';
 import {
+  IconClose,
+  IconEdit,
+  IconGlobe,
   IconPanelLeft,
+  IconPin,
   IconPlus,
   IconSettings,
   IconTrash,
@@ -14,6 +22,8 @@ function groupConversations(conversations: ConversationSummary[]) {
   startOfToday.setHours(0, 0, 0, 0);
   const today = startOfToday.getTime();
   const day = 24 * 60 * 60 * 1000;
+  const pinned = conversations.filter((item) => item.pinned);
+  const unpinned = conversations.filter((item) => !item.pinned);
   const groups: { label: string; items: ConversationSummary[] }[] = [
     { label: '今天', items: [] },
     { label: '昨天', items: [] },
@@ -22,7 +32,7 @@ function groupConversations(conversations: ConversationSummary[]) {
     { label: '更早', items: [] },
   ];
 
-  for (const conversation of conversations) {
+  for (const conversation of unpinned) {
     const time = conversation.updatedAt;
     if (time >= today) groups[0]!.items.push(conversation);
     else if (time >= today - day) groups[1]!.items.push(conversation);
@@ -31,7 +41,24 @@ function groupConversations(conversations: ConversationSummary[]) {
     else groups[4]!.items.push(conversation);
   }
 
-  return groups.filter((group) => group.items.length > 0);
+  const result: { label: string; items: ConversationSummary[] }[] = [];
+  if (pinned.length > 0) {
+    result.push({ label: '置顶', items: pinned });
+  }
+  for (const group of groups) {
+    if (group.items.length > 0) result.push(group);
+  }
+  return result;
+}
+
+function pageHint(conversation: ConversationSummary): string | null {
+  const pages = conversation.pages ?? [];
+  if (pages.length === 0) return null;
+  if (pages.length === 1) {
+    const page = pages[0]!;
+    return page.title || safeHostname(page.url) || page.url;
+  }
+  return `${pages.length} 个页面`;
 }
 
 export function Sider({ onClose }: { onClose: () => void }) {
@@ -41,7 +68,242 @@ export function Sider({ onClose }: { onClose: () => void }) {
   const newChat = useSidebarStore((state) => state.newChat);
   const selectConversation = useSidebarStore((state) => state.selectConversation);
   const deleteConversation = useSidebarStore((state) => state.deleteConversation);
+  const renameConversation = useSidebarStore((state) => state.renameConversation);
+  const setConversationPinned = useSidebarStore(
+    (state) => state.setConversationPinned
+  );
+  const searchConversations = useSidebarStore(
+    (state) => state.searchConversations
+  );
+  const openConversationPages = useSidebarStore(
+    (state) => state.openConversationPages
+  );
+  const showToast = useSidebarStore((state) => state.showToast);
   const groups = useMemo(() => groupConversations(conversations), [conversations]);
+
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<ConversationSearchResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const cancelEditRef = useRef(false);
+  const [pendingSelection, setPendingSelection] = useState<{
+    conversation: ConversationSummary;
+    selected: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults(null);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchConversations(trimmed).then((list) => {
+        if (cancelled) return;
+        setResults(list);
+        setSearching(false);
+      });
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, conversations, searchConversations]);
+
+  const chooseConversation = (conversation: ConversationSummary) => {
+    if (streaming) return;
+    const pages = conversation.pages ?? [];
+    if (pages.length === 0) {
+      void selectConversation(conversation.id);
+      onClose();
+      return;
+    }
+    setPendingSelection({ conversation, selected: [] });
+  };
+
+  const confirmSelection = async (urls: string[]) => {
+    const pending = pendingSelection;
+    if (!pending) return;
+    setPendingSelection(null);
+    if (urls.length > 0) {
+      await openConversationPages(urls);
+    }
+    await selectConversation(pending.conversation.id);
+    onClose();
+  };
+
+  const startEdit = (conversation: ConversationSummary) => {
+    cancelEditRef.current = false;
+    setEditingId(conversation.id);
+    setEditTitle(conversation.title);
+  };
+
+  const commitEdit = async (conversation: ConversationSummary) => {
+    setEditingId(null);
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
+    const title = editTitle.trim();
+    if (!title) {
+      showToast('标题不能为空');
+      return;
+    }
+    if (title === conversation.title) return;
+    const result = await renameConversation(conversation.id, title);
+    if (!result.ok && result.error) {
+      showToast(result.error);
+    }
+  };
+
+  const renderConversationItem = (
+    conversation: ConversationSummary,
+    options: { snippet?: string } = {}
+  ) => {
+    const pages = conversation.pages ?? [];
+    const hint = pageHint(conversation);
+    const isEditing = editingId === conversation.id;
+    return (
+      <div
+        key={conversation.id}
+        className={`ds-session-item${
+          conversation.id === activeId ? ' is-active' : ''
+        }${conversation.pinned ? ' is-pinned' : ''}`}
+      >
+        {isEditing ? (
+          <input
+            className="ds-session-edit-input"
+            value={editTitle}
+            autoFocus
+            maxLength={120}
+            aria-label="重命名对话"
+            onChange={(event) => setEditTitle(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                event.currentTarget.blur();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelEditRef.current = true;
+                event.currentTarget.blur();
+              }
+            }}
+            onBlur={() => {
+              void commitEdit(conversation);
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="ds-session-main"
+            title={conversation.title}
+            disabled={streaming}
+            onClick={() => chooseConversation(conversation)}
+          >
+            <span className="ds-session-title">{conversation.title || '新对话'}</span>
+            {options.snippet ? (
+              <span className="ds-session-snippet">{options.snippet}</span>
+            ) : null}
+            {hint ? (
+              <span
+                className="ds-session-pages"
+                title={pages.map((page) => page.url).join('\n')}
+              >
+                <IconGlobe size={10} />
+                <span>{hint}</span>
+              </span>
+            ) : null}
+          </button>
+        )}
+        {!isEditing ? (
+          <div className="ds-session-actions">
+            <button
+              type="button"
+              className={`ds-session-action ds-session-pin${
+                conversation.pinned ? ' is-active' : ''
+              }`}
+              title={conversation.pinned ? '取消置顶' : '置顶'}
+              aria-label={conversation.pinned ? '取消置顶' : '置顶'}
+              aria-pressed={Boolean(conversation.pinned)}
+              disabled={streaming}
+              onClick={(event) => {
+                event.stopPropagation();
+                void setConversationPinned(
+                  conversation.id,
+                  !conversation.pinned
+                );
+              }}
+            >
+              <IconPin size={12} />
+            </button>
+            <button
+              type="button"
+              className="ds-session-action"
+              title="重命名"
+              aria-label="重命名对话"
+              disabled={streaming}
+              onClick={(event) => {
+                event.stopPropagation();
+                startEdit(conversation);
+              }}
+            >
+              <IconEdit size={12} />
+            </button>
+            <button
+              type="button"
+              className="ds-session-action ds-session-delete"
+              title="删除对话"
+              aria-label="删除对话"
+              disabled={streaming}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (window.confirm('永久删除该对话？删除后不可恢复。')) {
+                  void deleteConversation(conversation.id);
+                }
+              }}
+            >
+              <IconTrash size={12} />
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const pickerPages = pendingSelection?.conversation.pages ?? [];
+  const selectedUrls = pendingSelection?.selected ?? [];
+  const allSelected =
+    pickerPages.length > 0 && selectedUrls.length === pickerPages.length;
+
+  const togglePage = (url: string) => {
+    setPendingSelection((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        selected: current.selected.includes(url)
+          ? current.selected.filter((item) => item !== url)
+          : [...current.selected, url],
+      };
+    });
+  };
+
+  const toggleAllPages = () => {
+    setPendingSelection((current) => {
+      if (!current) return current;
+      const pages = current.conversation.pages ?? [];
+      return {
+        ...current,
+        selected:
+          current.selected.length === pages.length
+            ? []
+            : pages.map((page) => page.url),
+      };
+    });
+  };
 
   return (
     <>
@@ -60,6 +322,17 @@ export function Sider({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
+        <div className="ds-sider-search">
+          <input
+            className="ds-sider-search-input"
+            type="search"
+            value={query}
+            placeholder="搜索对话…"
+            aria-label="搜索历史对话"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </div>
+
         <button
           type="button"
           className="ds-new-chat"
@@ -74,48 +347,27 @@ export function Sider({ onClose }: { onClose: () => void }) {
         </button>
 
         <div className="ds-sider-list">
-          {groups.length === 0 ? (
+          {query.trim() ? (
+            <>
+              {searching && results === null ? (
+                <div className="ds-sider-empty">搜索中…</div>
+              ) : null}
+              {results && results.length === 0 ? (
+                <div className="ds-sider-empty">没有找到匹配的对话</div>
+              ) : null}
+              {results?.map((result) =>
+                renderConversationItem(result, { snippet: result.snippet })
+              )}
+            </>
+          ) : groups.length === 0 ? (
             <div className="ds-sider-empty">还没有对话</div>
           ) : (
             groups.map((group) => (
               <div key={group.label} className="ds-sider-section">
                 <div className="ds-sider-section-title">{group.label}</div>
-                {group.items.map((conversation) => (
-                  <div
-                    key={conversation.id}
-                    className={`ds-session-item ${
-                      conversation.id === activeId ? 'is-active' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="ds-session-main"
-                      title={conversation.title}
-                      disabled={streaming}
-                      onClick={() => {
-                        void selectConversation(conversation.id);
-                        onClose();
-                      }}
-                    >
-                      {conversation.title}
-                    </button>
-                    <button
-                      type="button"
-                      className="ds-session-delete"
-                      title="删除对话"
-                      aria-label="删除对话"
-                      disabled={streaming}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (window.confirm('永久删除该对话？删除后不可恢复。')) {
-                          void deleteConversation(conversation.id);
-                        }
-                      }}
-                    >
-                      <IconTrash size={12} />
-                    </button>
-                  </div>
-                ))}
+                {group.items.map((conversation) =>
+                  renderConversationItem(conversation)
+                )}
               </div>
             ))
           )}
@@ -135,6 +387,127 @@ export function Sider({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </aside>
+
+      {pendingSelection ? (
+        <div
+          className="ds-page-picker-mask"
+          onClick={() => setPendingSelection(null)}
+        >
+          <div
+            className="ds-page-picker"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择要打开的关联页面"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ds-page-picker-head">
+              <div className="ds-page-picker-heading">
+                <div className="ds-page-picker-title">打开历史会话</div>
+                <div
+                  className="ds-page-picker-subtitle"
+                  title={pendingSelection.conversation.title}
+                >
+                  {pendingSelection.conversation.title}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ds-icon-button"
+                title="取消"
+                aria-label="取消"
+                onClick={() => setPendingSelection(null)}
+              >
+                <IconClose size={13} />
+              </button>
+            </div>
+            <div className="ds-page-picker-hint">
+              选择要同时在新标签页打开的关联页面（{pickerPages.length}）
+            </div>
+            {pickerPages.length > 1 ? (
+              <label className="ds-page-picker-all">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleAllPages}
+                />
+                <span>全选</span>
+              </label>
+            ) : null}
+            <div className="ds-page-picker-list">
+              {pickerPages.map((page) => {
+                const checked = selectedUrls.includes(page.url);
+                const host = safeHostname(page.url) || page.url;
+                const single = pickerPages.length === 1;
+                return (
+                  <label
+                    key={page.url}
+                    className={`ds-page-picker-item${single ? ' is-single' : ''}`}
+                  >
+                    {single ? null : (
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => togglePage(page.url)}
+                      />
+                    )}
+                    <span className="ds-page-picker-text">
+                      <span className="ds-page-picker-page-title">
+                        {page.title || host}
+                      </span>
+                      <span className="ds-page-picker-page-host" title={page.url}>
+                        {host}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="ds-page-picker-actions">
+              <button
+                type="button"
+                className="ds-button"
+                disabled={streaming}
+                onClick={() => void confirmSelection([])}
+              >
+                仅进入会话
+              </button>
+              {pickerPages.length === 1 ? (
+                <button
+                  type="button"
+                  className="ds-button ds-button-primary"
+                  disabled={streaming}
+                  onClick={() =>
+                    void confirmSelection([pickerPages[0]!.url])
+                  }
+                >
+                  打开页面并进入
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="ds-button ds-button-primary"
+                    disabled={streaming || selectedUrls.length === 0}
+                    onClick={() => void confirmSelection(selectedUrls)}
+                  >
+                    打开所选并进入
+                  </button>
+                  <button
+                    type="button"
+                    className="ds-button"
+                    disabled={streaming}
+                    onClick={() =>
+                      void confirmSelection(pickerPages.map((page) => page.url))
+                    }
+                  >
+                    全部打开并进入
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

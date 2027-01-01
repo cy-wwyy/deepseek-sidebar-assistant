@@ -7,16 +7,32 @@ import {
   streamDeepSeekResponse,
 } from '../core/deepseek/client';
 import {
+  LOCATE_PAGE_TOOL_NAME,
+  PAGE_IMAGE_TOOL_NAME,
+  PAGE_IMAGES_TOOL_NAME,
+  PAGE_OUTLINE_TOOL_NAME,
   PAGE_SEARCH_TOOL_NAME,
   PAGE_TOOL_NAME,
+  VISIBLE_PAGE_TOOL_NAME,
 } from '../core/deepseek/request';
 import { applyAssistantSnapshot } from '../core/conversationSnapshot';
 import { updateConversation } from '../core/db';
 import {
+  formatPageImageListResult,
+  formatPageImageReadResult,
+  formatPageLocateResult,
+  formatPageOutline,
   formatPageSearchToolResult,
   formatPageToolResult,
+  formatVisiblePageContext,
+  MAX_LOCATE_TEXT_CHARS,
 } from '../core/page';
 import { getSettings } from '../core/settings';
+import {
+  createUsageAccumulator,
+  hasUsage,
+} from '../core/usage';
+import { safeHttpUrl } from '../lib/url';
 import type {
   ChatPortMessage,
   ChatPortResponse,
@@ -25,12 +41,18 @@ import type {
   ReplyBlock,
 } from '../core/types';
 import { errorCode, errorText } from './errors';
+import { uploadPageImage } from './imageReader';
 import {
   extractPageFromTab,
+  getPageImagesFromTab,
+  getPageOutlineFromTab,
   getPageSearchOptions,
   getPageToolOptions,
   getReadableTabId,
+  getVisiblePageContextFromTab,
+  locateTextInTab,
   parseToolInput,
+  readPageImageFromTab,
   searchPageFromTab,
 } from './pageTools';
 
@@ -57,6 +79,8 @@ async function handleChatStart(
   let currentRoundBlocks: ReplyBlock[] = [];
   let model: string | undefined;
   let lastStopReason: string | undefined;
+  const usageAccumulator = createUsageAccumulator();
+  let toolRounds = 0;
 
   // 终态快照由后台统一写库：即使界面已关闭或连接断开，已生成内容也不会丢失。
   const finalize = async (
@@ -67,6 +91,8 @@ async function handleChatStart(
       return;
     }
     const blocks = [...completedBlocks, ...currentRoundBlocks];
+    const usage = usageAccumulator.finish();
+    const toolCalls = blocks.filter((block) => block.type === 'tool_use').length;
     try {
       const updated = await updateConversation(
         message.conversationId,
@@ -83,6 +109,9 @@ async function handleChatStart(
               ...(lastStopReason !== undefined
                 ? { stopReason: lastStopReason }
                 : {}),
+              ...(hasUsage(usage) ? { usage } : {}),
+              ...(toolRounds > 0 ? { toolRounds } : {}),
+              ...(toolCalls > 0 ? { toolCalls } : {}),
             },
           })
       );
@@ -102,8 +131,37 @@ async function handleChatStart(
 
     const requestMessages = message.messages.slice();
 
+    // 复用历史中已上传过的页面图片 file_id，避免重复上传同一张图片。
+    const imageCache = new Map<
+      string,
+      { fileId: string; mediaType: string }
+    >();
+    for (const item of message.messages) {
+      for (const itemBlock of item.blocks ?? []) {
+        if (itemBlock.type !== 'tool_use') continue;
+        const itemMeta = itemBlock.resultMeta;
+        if (
+          itemMeta?.kind !== 'page_image' ||
+          !itemMeta.fileId ||
+          !itemMeta.imageUrl
+        ) {
+          continue;
+        }
+        const key = safeHttpUrl(itemMeta.imageUrl);
+        if (key) {
+          imageCache.set(key, {
+            fileId: itemMeta.fileId,
+            mediaType: itemMeta.mediaType ?? 'image/jpeg',
+          });
+        }
+      }
+    }
+
     for (let round = 0; round <= MAX_LOCAL_TOOL_ROUNDS; round += 1) {
       if (round > 0) {
+        // 上一轮请求已结束并执行了本地工具；把该轮 usage 归档后再进入下一轮。
+        usageAccumulator.foldRound();
+        toolRounds += 1;
         send({ type: 'round_start' });
       }
 
@@ -120,12 +178,15 @@ async function handleChatStart(
           thinking: message.thinking,
           search: message.search,
           includeLocalTools: allowLocalTools,
+          localTools: settings.localTools !== false,
+          customInstructions: settings.customInstructions,
         },
         controller.signal,
         settings.apiKey
       )) {
         if (event.type === 'start') {
           if (event.model) model = event.model;
+          usageAccumulator.merge(event.usage);
           send(event);
           continue;
         }
@@ -179,6 +240,7 @@ async function handleChatStart(
           if (event.stopReason !== undefined) {
             lastStopReason = event.stopReason;
           }
+          usageAccumulator.merge(event.usage);
           send(event);
           continue;
         }
@@ -256,6 +318,7 @@ async function handleChatStart(
               extractedBy: page.extractedBy,
               offset: page.offset,
               returnedChars: page.returnedChars,
+              ...(page.section ? { section: page.section } : {}),
             };
           } catch (toolError) {
             error = errorText(toolError);
@@ -276,9 +339,148 @@ async function handleChatStart(
               query: search.query,
               totalMatches: search.totalMatches,
               hasMore: search.hasMore,
+              matches: search.matches.map((match) => ({
+                snippet: match.text.slice(0, MAX_LOCATE_TEXT_CHARS),
+                paragraphOffset: match.paragraphOffset,
+              })),
             };
           } catch (toolError) {
             error = errorText(toolError);
+          }
+        } else if (block.name === PAGE_OUTLINE_TOOL_NAME) {
+          try {
+            const tabId = await getReadableTabId(port);
+            const outline = await getPageOutlineFromTab(tabId);
+            result = formatPageOutline(outline);
+            meta = {
+              kind: 'page_outline',
+              title: outline.title,
+              url: outline.url,
+              headingCount: outline.totalHeadings,
+              truncated: outline.truncated,
+              headings: outline.headings,
+            };
+          } catch (toolError) {
+            error = errorText(toolError);
+          }
+        } else if (block.name === VISIBLE_PAGE_TOOL_NAME) {
+          try {
+            const tabId = await getReadableTabId(port);
+            const visible = await getVisiblePageContextFromTab(tabId);
+            result = formatVisiblePageContext(visible);
+            meta = {
+              kind: 'page_visible',
+              title: visible.title,
+              url: visible.url,
+              ...(visible.currentSection
+                ? { section: visible.currentSection.text }
+                : {}),
+              progress: visible.progress,
+              charCount: visible.charCount,
+              truncated: visible.truncated,
+            };
+          } catch (toolError) {
+            error = errorText(toolError);
+          }
+        } else if (block.name === LOCATE_PAGE_TOOL_NAME) {
+          const locateText =
+            typeof input.text === 'string' ? input.text.trim() : '';
+          if (!locateText) {
+            error = '缺少要定位的文字（text）';
+          } else if (locateText.length > MAX_LOCATE_TEXT_CHARS) {
+            error = `要定位的文字过长（最多 ${MAX_LOCATE_TEXT_CHARS} 字）`;
+          } else {
+            try {
+              const tabId = await getReadableTabId(port);
+              const located = await locateTextInTab(tabId, locateText);
+              result = formatPageLocateResult(locateText, located.found);
+              meta = {
+                kind: 'page_locate',
+                found: located.found,
+                query: locateText,
+                ...(located.title ? { title: located.title } : {}),
+                ...(located.url ? { url: located.url } : {}),
+              };
+            } catch (toolError) {
+              error = errorText(toolError);
+            }
+          }
+        } else if (block.name === PAGE_IMAGES_TOOL_NAME) {
+          try {
+            const tabId = await getReadableTabId(port);
+            const list = await getPageImagesFromTab(tabId);
+            result = formatPageImageListResult(list);
+            meta = {
+              kind: 'page_images',
+              title: list.title,
+              url: list.url,
+              totalImages: list.totalImages,
+              imageCount: list.images.length,
+              images: list.images.map((image) => ({
+                index: image.index,
+                ...(image.alt ? { alt: image.alt } : {}),
+                ...(image.caption ? { caption: image.caption } : {}),
+                width: image.width,
+                height: image.height,
+              })),
+            };
+          } catch (toolError) {
+            error = errorText(toolError);
+          }
+        } else if (block.name === PAGE_IMAGE_TOOL_NAME) {
+          const rawIndex =
+            typeof input.index === 'number'
+              ? input.index
+              : typeof input.index === 'string'
+                ? Number(input.index)
+                : Number.NaN;
+          const index =
+            Number.isInteger(rawIndex) && rawIndex >= 1 ? rawIndex : undefined;
+          const imageUrl =
+            typeof input.url === 'string' && input.url.trim()
+              ? input.url.trim()
+              : undefined;
+          if (index === undefined && !imageUrl) {
+            error = '需要提供图片序号（index）或图片 URL';
+          } else {
+            try {
+              const tabId = await getReadableTabId(port);
+              const readResult = await readPageImageFromTab(tabId, {
+                ...(index !== undefined ? { index } : {}),
+                ...(imageUrl ? { url: imageUrl } : {}),
+              });
+              const uploaded = await uploadPageImage(
+                {
+                  url: readResult.info.url,
+                  ...(readResult.dataUrl
+                    ? { dataUrl: readResult.dataUrl }
+                    : {}),
+                },
+                imageCache
+              );
+              result = formatPageImageReadResult(readResult.info, {
+                title: readResult.pageTitle,
+                url: readResult.pageUrl,
+              });
+              const cacheableUrl = safeHttpUrl(readResult.info.url);
+              meta = {
+                kind: 'page_image',
+                title: readResult.pageTitle,
+                url: readResult.pageUrl,
+                ...(cacheableUrl ? { imageUrl: cacheableUrl } : {}),
+                ...(readResult.info.alt ? { alt: readResult.info.alt } : {}),
+                ...(readResult.info.caption
+                  ? { caption: readResult.info.caption }
+                  : {}),
+                width: readResult.info.width,
+                height: readResult.info.height,
+                index: readResult.info.index,
+                fileId: uploaded.fileId,
+                mediaType: uploaded.mediaType,
+              };
+            } catch (toolError) {
+              error = errorText(toolError);
+            }
           }
         } else {
           error = `不支持的工具：${block.name}`;

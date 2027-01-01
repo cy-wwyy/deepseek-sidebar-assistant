@@ -1,13 +1,29 @@
+import { parseBackupFile, type BackupRestoreResult } from '../core/backup';
+import {
+  parseExcerptInput,
+  parseExcerptNote,
+} from '../core/excerpts';
+import { createId } from '../core/id';
+import { searchConversations } from '../core/conversationList';
 import { applyConversationPatch } from '../core/conversationSnapshot';
 import { verifyApiKey } from '../core/deepseek/client';
+import { MAX_LOCATE_TEXT_CHARS } from '../core/page';
 import {
   clearConversations,
   deleteConversation,
+  addExcerpt,
+  addExcerptNote,
+  deleteExcerpt,
+  deleteExcerptNote,
   getAllConversations,
   getConversation,
+  importConversations,
+  importExcerpts,
   listConversations,
+  listExcerpts,
   saveConversation,
   updateConversation,
+  updateExcerptNote,
 } from '../core/db';
 import {
   clearApiKey,
@@ -28,8 +44,11 @@ import {
   LAST_CONVERSATION_KEY,
   MAXIMIZED_WIDTH_KEY,
 } from '../core/uiSettings';
+import { uniqueHttpUrls } from '../lib/url';
+import { locateTextInTab, scrollToPageSectionInTab } from './pageTools';
 import { takePendingSelection } from './pending';
 import { captureVisibleTabWithHiddenUi, uploadScreenshot } from './screenshot';
+import { generateFollowUpQuestions } from './suggestions';
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -50,6 +69,23 @@ function parseGeometry(value: unknown): FloatingGeometryState {
     width: record.width as number,
     height: record.height as number,
   };
+}
+
+async function resolveTargetTabId(
+  sender: chrome.runtime.MessageSender
+): Promise<number> {
+  let tabId: number | undefined = sender.tab?.id;
+  if (typeof tabId !== 'number') {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+    });
+    tabId = tab?.id;
+  }
+  if (typeof tabId !== 'number') {
+    throw new Error('没有可定位的页面');
+  }
+  return tabId;
 }
 
 export async function handleRpc(
@@ -77,6 +113,103 @@ export async function handleRpc(
       const id = typeof message.id === 'string' ? message.id : '';
       return (await getConversation(id)) ?? null;
     }
+    case 'excerpts:list':
+      return listExcerpts();
+    case 'excerpts:add': {
+      const parsed = parseExcerptInput({
+        text: message.text,
+        page: message.page,
+      });
+      return addExcerpt({
+        id: createId('excerpt'),
+        text: parsed.text,
+        page: parsed.page,
+        now: Date.now(),
+      });
+    }
+    case 'excerpts:add-note': {
+      const excerptId =
+        typeof message.excerptId === 'string' ? message.excerptId : '';
+      if (!excerptId) throw new Error('缺少摘录 ID');
+      const text = parseExcerptNote(message.text);
+      const excerpt = await addExcerptNote(excerptId, {
+        id: createId('note'),
+        text,
+        now: Date.now(),
+      });
+      if (!excerpt) throw new Error('摘录不存在');
+      return excerpt;
+    }
+    case 'excerpts:update-note': {
+      const excerptId =
+        typeof message.excerptId === 'string' ? message.excerptId : '';
+      const noteId = typeof message.noteId === 'string' ? message.noteId : '';
+      if (!excerptId || !noteId) throw new Error('缺少摘录或笔记 ID');
+      const text = parseExcerptNote(message.text);
+      const excerpt = await updateExcerptNote(
+        excerptId,
+        noteId,
+        text,
+        Date.now()
+      );
+      if (!excerpt) throw new Error('摘录或笔记不存在');
+      return excerpt;
+    }
+    case 'excerpts:delete-note': {
+      const excerptId =
+        typeof message.excerptId === 'string' ? message.excerptId : '';
+      const noteId = typeof message.noteId === 'string' ? message.noteId : '';
+      if (!excerptId || !noteId) throw new Error('缺少摘录或笔记 ID');
+      const excerpt = await deleteExcerptNote(excerptId, noteId, Date.now());
+      if (!excerpt) throw new Error('摘录不存在');
+      return excerpt;
+    }
+    case 'excerpts:delete': {
+      const id = typeof message.id === 'string' ? message.id : '';
+      if (!id) throw new Error('缺少摘录 ID');
+      return deleteExcerpt(id);
+    }
+    case 'followups:generate': {
+      const conversationId =
+        typeof message.conversationId === 'string'
+          ? message.conversationId
+          : '';
+      if (!conversationId) throw new Error('缺少会话 ID');
+      const assistantMessageId =
+        typeof message.assistantMessageId === 'string' &&
+        message.assistantMessageId
+          ? message.assistantMessageId
+          : undefined;
+      return generateFollowUpQuestions(conversationId, assistantMessageId);
+    }
+    case 'conversations:search': {
+      const query = typeof message.query === 'string' ? message.query : '';
+      if (!query.trim()) return [];
+      return searchConversations(await getAllConversations(), query);
+    }
+    case 'conversations:rename': {
+      const id = typeof message.id === 'string' ? message.id : '';
+      const rawTitle = typeof message.title === 'string' ? message.title.trim() : '';
+      if (!id) throw new Error('缺少会话 ID');
+      if (!rawTitle) throw new Error('标题不能为空');
+      const title = rawTitle.slice(0, 120);
+      return updateConversation(id, (conversation) => ({
+        ...conversation,
+        title,
+      }));
+    }
+    case 'conversations:pin': {
+      const id = typeof message.id === 'string' ? message.id : '';
+      if (!id) throw new Error('缺少会话 ID');
+      if (typeof message.pinned !== 'boolean') {
+        throw new Error('无效的置顶状态');
+      }
+      const pinned = message.pinned;
+      return updateConversation(id, (conversation) => {
+        const { pinned: _previous, ...rest } = conversation;
+        return pinned ? { ...rest, pinned: true } : rest;
+      });
+    }
     case 'conversations:save': {
       if (!message.conversation) {
         throw new Error('缺少会话数据');
@@ -101,6 +234,36 @@ export async function handleRpc(
     }
     case 'conversations:export-all':
       return getAllConversations();
+    case 'backup:restore': {
+      if (typeof message.raw !== 'string' || !message.raw) {
+        throw new Error('缺少备份文件内容');
+      }
+      const parsed = parseBackupFile(message.raw);
+      const overwrite = message.overwrite === true;
+      const imported = await importConversations(
+        parsed.conversations,
+        overwrite
+      );
+      const importedExcerpts = await importExcerpts(
+        parsed.excerpts,
+        overwrite
+      );
+      if (parsed.settings) {
+        await saveSettings(parsed.settings);
+      }
+      const result: BackupRestoreResult = {
+        imported: imported.imported,
+        overwritten: imported.overwritten,
+        skippedExisting: imported.skippedExisting,
+        invalid: parsed.invalidConversations,
+        settingsRestored: Boolean(parsed.settings),
+        excerptsImported: importedExcerpts.imported,
+        excerptsOverwritten: importedExcerpts.overwritten,
+        excerptsSkippedExisting: importedExcerpts.skippedExisting,
+        invalidExcerpts: parsed.invalidExcerpts,
+      };
+      return result;
+    }
     case 'conversations:clear':
       await clearConversations();
       return true;
@@ -109,6 +272,21 @@ export async function handleRpc(
     case 'ui:open-options':
       await chrome.runtime.openOptionsPage();
       return true;
+    case 'ui:open-excerpts':
+      await chrome.tabs.create({
+        url: chrome.runtime.getURL('excerpts.html'),
+      });
+      return true;
+    case 'pages:open': {
+      const urls = uniqueHttpUrls(message.urls, 10);
+      if (urls.length === 0) {
+        throw new Error('没有可打开的页面');
+      }
+      for (const url of urls) {
+        await chrome.tabs.create({ url });
+      }
+      return { opened: urls.length };
+    }
     case 'ui:get-settings':
       return getUiSettings();
     case 'floating:get': {
@@ -175,6 +353,41 @@ export async function handleRpc(
     }
     case 'screenshot:capture':
       return { dataUrl: await captureVisibleTabWithHiddenUi(sender) };
+    case 'page:locate': {
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (!text) throw new Error('缺少要定位的文字');
+      if (text.length > MAX_LOCATE_TEXT_CHARS) {
+        throw new Error(`要定位的文字过长（最多 ${MAX_LOCATE_TEXT_CHARS} 字）`);
+      }
+      const tabId = await resolveTargetTabId(sender);
+      return locateTextInTab(tabId, text);
+    }
+    case 'page:scroll-section': {
+      const index =
+        typeof message.index === 'number'
+          ? message.index
+          : typeof message.index === 'string'
+            ? Number(message.index)
+            : Number.NaN;
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (!Number.isInteger(index) || index < 1) {
+        throw new Error('无效的章节编号');
+      }
+      if (!text) {
+        throw new Error('缺少章节标题');
+      }
+      const expectedUrl =
+        typeof message.expectedUrl === 'string'
+          ? message.expectedUrl.trim()
+          : '';
+      const tabId = await resolveTargetTabId(sender);
+      return scrollToPageSectionInTab(
+        tabId,
+        index,
+        text,
+        expectedUrl || undefined
+      );
+    }
     case 'image:upload': {
       if (typeof message.dataUrl !== 'string' || !message.dataUrl) {
         throw new Error('缺少截图数据');

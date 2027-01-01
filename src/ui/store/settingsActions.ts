@@ -10,6 +10,8 @@ type SettingsActions = Pick<
   | 'testKey'
   | 'setThinking'
   | 'setSearch'
+  | 'setLocalTools'
+  | 'setFollowUpSuggestions'
   | 'setTranslateTarget'
   | 'setDisplayMode'
   | 'setSelectionToolbar'
@@ -26,7 +28,10 @@ export function createSettingsActions({
   const savePatch = async (patch: SettingsSavePatch): Promise<void> => {
     try {
       const settings = await rpc.saveSettings(patch);
-      set({ settings });
+      set({
+        settings,
+        ...(settings.followUpSuggestions === false ? { followUps: [] } : {}),
+      });
     } catch (error) {
       get().showToast(error instanceof Error ? error.message : '保存设置失败');
     }
@@ -35,7 +40,11 @@ export function createSettingsActions({
   return {
     refreshSettings: async () => {
       try {
-        set({ settings: await rpc.getSettingsStatus() });
+        const settings = await rpc.getSettingsStatus();
+        set({
+          settings,
+          ...(settings.followUpSuggestions === false ? { followUps: [] } : {}),
+        });
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '读取设置失败');
       }
@@ -44,7 +53,10 @@ export function createSettingsActions({
     saveSettings: async (patch) => {
       try {
         const settings = await rpc.saveSettings(patch);
-        set({ settings });
+        set({
+          settings,
+          ...(settings.followUpSuggestions === false ? { followUps: [] } : {}),
+        });
         return { ok: true };
       } catch (error) {
         return {
@@ -81,6 +93,9 @@ export function createSettingsActions({
 
     setThinking: (value) => savePatch({ thinking: value }),
     setSearch: (value) => savePatch({ search: value }),
+    setLocalTools: (value) => savePatch({ localTools: value }),
+    setFollowUpSuggestions: (value) =>
+      savePatch({ followUpSuggestions: value }),
     setTranslateTarget: (value) => savePatch({ translateTarget: value }),
     setDisplayMode: (value: DisplayMode) => savePatch({ displayMode: value }),
     setSelectionToolbar: (value) => savePatch({ selectionToolbar: value }),

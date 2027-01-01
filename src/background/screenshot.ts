@@ -90,16 +90,13 @@ export async function captureVisibleTabWithHiddenUi(
   }
 }
 
-export async function uploadScreenshot(
-  dataUrl: string
-): Promise<{ fileId: string; mediaType: string }> {
-  const settings = await getSettings();
-  if (!settings.apiKey) {
-    throw new Error('请先配置 DeepSeek API Key');
-  }
+export function parseImageDataUrl(dataUrl: string): {
+  bytes: Uint8Array;
+  mediaType: string;
+} {
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
   if (!match) {
-    throw new Error('截图数据格式无效');
+    throw new Error('图片数据格式无效');
   }
   const mediaType = match[1] ?? 'image/jpeg';
   const base64 = match[2] ?? '';
@@ -108,9 +105,32 @@ export async function uploadScreenshot(
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
   }
-  const extension = mediaType.includes('png') ? 'png' : 'jpg';
+  return { bytes, mediaType };
+}
+
+function imageExtension(mediaType: string): string {
+  if (mediaType.includes('png')) return 'png';
+  if (mediaType.includes('gif')) return 'gif';
+  if (mediaType.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+export async function uploadImageBytes(
+  bytes: Uint8Array,
+  mediaType: string,
+  label = '上传图片'
+): Promise<{ fileId: string; mediaType: string }> {
+  const settings = await getSettings();
+  if (!settings.apiKey) {
+    throw new Error('请先配置 DeepSeek API Key');
+  }
+  const extension = imageExtension(mediaType);
   const form = new FormData();
-  form.append('file', new Blob([bytes], { type: mediaType }), `screenshot.${extension}`);
+  form.append(
+    'file',
+    new Blob([new Uint8Array(bytes)], { type: mediaType }),
+    `image.${extension}`
+  );
 
   let response: Response;
   try {
@@ -125,28 +145,40 @@ export async function uploadScreenshot(
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new Error('上传截图超时，请重试');
+      throw new Error(`${label}超时，请重试`);
     }
     throw new Error(
-      error instanceof Error ? `上传截图失败：${error.message}` : '上传截图失败'
+      error instanceof Error ? `${label}失败：${error.message}` : `${label}失败`
     );
   }
 
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    let message = text || response.statusText || '上传截图失败';
+    let message = text || response.statusText || `${label}失败`;
     try {
       const body: unknown = JSON.parse(text);
       message = parseApiErrorMessage(body) ?? message;
     } catch {
       // 非 JSON 错误体
     }
-    throw new Error(`上传截图失败：${message}`);
+    throw new Error(`${label}失败：${message}`);
   }
 
   const body = (await response.json()) as { id?: unknown };
   if (typeof body.id !== 'string' || !body.id) {
-    throw new Error('上传截图失败：服务端没有返回 file_id');
+    throw new Error(`${label}失败：服务端没有返回 file_id`);
   }
   return { fileId: body.id, mediaType };
+}
+
+export async function uploadScreenshot(
+  dataUrl: string
+): Promise<{ fileId: string; mediaType: string }> {
+  let parsed: { bytes: Uint8Array; mediaType: string };
+  try {
+    parsed = parseImageDataUrl(dataUrl);
+  } catch {
+    throw new Error('截图数据格式无效');
+  }
+  return uploadImageBytes(parsed.bytes, parsed.mediaType, '上传截图');
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   conversationToMarkdown,
-  conversationsToJson,
   safeFilename,
 } from '../src/core/historyExport';
 import type { ChatConversation } from '../src/core/types';
@@ -50,14 +49,6 @@ describe('history export', () => {
     expect(markdown).toContain('## 用户');
     expect(markdown).toContain('这是结论。');
     expect(markdown).toContain('[Example](https://example.com)');
-  });
-
-  it('exports valid JSON', () => {
-    const parsed = JSON.parse(conversationsToJson([conversation])) as {
-      conversations: ChatConversation[];
-    };
-    expect(parsed.conversations).toHaveLength(1);
-    expect(parsed.conversations[0]?.title).toBe('测试/对话');
   });
 
   it('creates safe file names', () => {

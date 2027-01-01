@@ -6,6 +6,12 @@ import { getTextFromBlocks } from '../../core/deepseek/request';
 import { createId } from '../../core/id';
 import { formatQuoteForApi, MAX_SELECTION_TEXT_CHARS } from '../../core/page';
 import * as rpc from '../../core/rpc';
+import { MAX_FOLLOW_UP_QUESTIONS } from '../../core/suggestions';
+import {
+  createUsageAccumulator,
+  hasUsage,
+  type UsageAccumulator,
+} from '../../core/usage';
 import type {
   AppMessage,
   ChatConversation,
@@ -30,7 +36,11 @@ type ChatActions = Pick<
   | 'handleChatEvent'
   | 'handleChatDisconnected'
   | 'send'
+  | 'sendFollowUp'
   | 'retryAssistant'
+  | 'regenerateMessage'
+  | 'editUserMessageAndResend'
+  | 'rollbackToMessage'
   | 'stop'
   | 'takePending'
   | 'applyPending'
@@ -42,6 +52,63 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
   // 暂停/中止请求需要等 chat:start 发出后再发送 chat:abort。
   const startsInFlight = new Set<string>();
   const abortBeforeStart = new Set<string>();
+  let usageTracker: {
+    requestId: string;
+    accumulator: UsageAccumulator;
+  } | null = null;
+  const getUsageAccumulator = (requestId: string): UsageAccumulator => {
+    if (!usageTracker || usageTracker.requestId !== requestId) {
+      usageTracker = {
+        requestId,
+        accumulator: createUsageAccumulator(),
+      };
+    }
+    return usageTracker.accumulator;
+  };
+  let followUpSeq = 0;
+
+  const requestFollowUps = async (
+    conversationId: string,
+    assistantMessageId: string
+  ) => {
+    const seq = ++followUpSeq;
+    try {
+      const result = await rpc.generateFollowUps(
+        conversationId,
+        assistantMessageId
+      );
+      if (seq !== followUpSeq) return;
+      const current = get();
+      if (
+        current.activeId !== conversationId ||
+        current.streaming ||
+        current.settings?.followUpSuggestions === false
+      ) {
+        return;
+      }
+      const active = current.active;
+      if (!active) return;
+      const assistantIndex = getAssistantIndex(active.messages);
+      const latestAssistant =
+        assistantIndex >= 0 ? active.messages[assistantIndex] : undefined;
+      if (!latestAssistant || latestAssistant.id !== assistantMessageId) {
+        return;
+      }
+      const questions = Array.isArray(result.questions)
+        ? result.questions
+            .filter(
+              (question): question is string =>
+                typeof question === 'string' && question.trim().length > 0
+            )
+            .slice(0, MAX_FOLLOW_UP_QUESTIONS)
+        : [];
+      if (questions.length > 0) {
+        set({ followUps: questions });
+      }
+    } catch {
+      // 推荐追问属于辅助功能，生成失败时静默忽略
+    }
+  };
 
   const ensureChatClient = (): ChatClient => {
     if (!chatClient) {
@@ -94,10 +161,12 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
     };
     const requestId = createId('request');
     startsInFlight.add(requestId);
+    followUpSeq += 1;
     set({
       activeId: conversation.id,
       active: conversation,
       conversations: upsertSummary(get().conversations, conversation),
+      followUps: [],
       ...(input.clearComposer
         ? { draft: '', quote: null, screenshot: null }
         : {}),
@@ -261,18 +330,37 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       if (!active || state.streamConversationId !== active.id) {
         return;
       }
+      const usageAccumulator = getUsageAccumulator(message.requestId);
 
       if (event.type === 'start') {
+        const usage = usageAccumulator.merge(event.usage);
         set(
           updateAssistantState(get, (m) => ({
             ...m,
-            meta: { ...m.meta, model: event.model },
+            meta: {
+              ...m.meta,
+              ...(event.model !== undefined ? { model: event.model } : {}),
+              ...(hasUsage(usage) ? { usage } : {}),
+            },
           }))
         );
         return;
       }
 
       if (event.type === 'round_start') {
+        // 上一轮本地工具执行完成后开始新一轮请求：归档上一轮 usage 并累计工具轮数。
+        usageAccumulator.foldRound();
+        const usage = usageAccumulator.total();
+        set(
+          updateAssistantState(get, (m) => ({
+            ...m,
+            meta: {
+              ...m.meta,
+              toolRounds: (m.meta?.toolRounds ?? 0) + 1,
+              ...(hasUsage(usage) ? { usage } : {}),
+            },
+          }))
+        );
         // 每次请求 API 的 block index 都从 0 重新开始，后续轮次必须重新映射。
         set({ streamBlockIndex: {} });
         return;
@@ -355,12 +443,16 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       }
 
       if (event.type === 'message_delta') {
+        const usage = usageAccumulator.merge(event.usage);
         set(
           updateAssistantState(get, (m) => ({
             ...m,
             meta: {
               ...m.meta,
-              stopReason: event.stopReason,
+              ...(event.stopReason !== undefined
+                ? { stopReason: event.stopReason }
+                : {}),
+              ...(hasUsage(usage) ? { usage } : {}),
             },
           }))
         );
@@ -370,6 +462,8 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       if (event.type === 'done' || event.type === 'aborted' || event.type === 'error') {
         startsInFlight.delete(message.requestId);
         abortBeforeStart.delete(message.requestId);
+        const usage = usageAccumulator.finish();
+        usageTracker = null;
         const status =
           event.type === 'done'
             ? 'done'
@@ -379,11 +473,19 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         set(
           updateAssistantState(get, (m) => {
             const content = getTextFromBlocks(m.blocks) || m.content;
+            const toolCalls = m.blocks.filter(
+              (block) => block.type === 'tool_use'
+            ).length;
             return {
               ...m,
               content,
               status,
               error: event.type === 'error' ? event.message : undefined,
+              meta: {
+                ...m.meta,
+                ...(hasUsage(usage) ? { usage } : {}),
+                ...(toolCalls > 0 ? { toolCalls } : {}),
+              },
             };
           })
         );
@@ -403,6 +505,28 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
           set({ queuedPending: null });
           await get().applyPending(queued);
         }
+        if (event.type === 'done') {
+          const latest = get();
+          const latestActive = latest.active;
+          if (
+            latestActive &&
+            !latest.streaming &&
+            latest.settings?.followUpSuggestions !== false
+          ) {
+            const assistantIndex = getAssistantIndex(latestActive.messages);
+            const assistant =
+              assistantIndex >= 0
+                ? latestActive.messages[assistantIndex]
+                : undefined;
+            if (
+              assistant &&
+              assistant.role === 'assistant' &&
+              assistant.status === 'done'
+            ) {
+              void requestFollowUps(latestActive.id, assistant.id);
+            }
+          }
+        }
       }
     },
 
@@ -412,6 +536,7 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         // 空闲时端口断开（如后台休眠）忽略即可，下次发送会自动重连。
         return;
       }
+      usageTracker = null;
       if (state.requestId) {
         startsInFlight.delete(state.requestId);
         abortBeforeStart.delete(state.requestId);
@@ -434,6 +559,7 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         requestId: null,
         streamConversationId: null,
         streamBlockIndex: {},
+        followUps: [],
       });
       get().showToast('与扩展后台的连接已断开，请重试');
       // 兜底：若后台在流式过程中被终止而来不及写库，把内存里的部分内容补写回去。
@@ -482,6 +608,178 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         quote,
         images: state.screenshot ? [state.screenshot] : undefined,
       });
+    },
+
+    sendFollowUp: async (question) => {
+      const state = get();
+      if (state.streaming) {
+        get().showToast('正在生成回复，请稍候');
+        return;
+      }
+      const text = question.trim();
+      if (!text) return;
+      followUpSeq += 1;
+      set({ followUps: [] });
+      // 追问直接作为新一轮用户消息发送，不清空用户已写的草稿/引用/截图。
+      await beginSend({
+        displayText: text,
+        titleText: text,
+        clearComposer: false,
+      });
+    },
+
+    regenerateMessage: async (assistantMessageId) => {
+      const state = get();
+      if (state.streaming) {
+        get().showToast('正在生成回复，请稍候');
+        return false;
+      }
+      if (!state.settings?.configured) {
+        openSettingsPage(get);
+        get().showToast('请先配置 DeepSeek API Key');
+        return false;
+      }
+      const active = state.active;
+      if (!active) return false;
+      const assistantIndex = active.messages.findIndex(
+        (message) =>
+          message.id === assistantMessageId && message.role === 'assistant'
+      );
+      if (assistantIndex < 0) return false;
+      const history = active.messages.slice(0, assistantIndex);
+      if (history[history.length - 1]?.role !== 'user') {
+        get().showToast('找不到对应的用户提问，无法重新生成');
+        return false;
+      }
+      const removedIds = active.messages
+        .slice(assistantIndex)
+        .map((message) => message.id);
+      const conversation: ChatConversation = {
+        ...active,
+        updatedAt: Date.now(),
+        messages: history,
+      };
+      return startAssistantReply({
+        conversation,
+        history,
+        settings: state.settings,
+        persist: { mode: 'existing', removeIds: removedIds },
+      });
+    },
+
+    editUserMessageAndResend: async (userMessageId, content) => {
+      const state = get();
+      if (state.streaming) {
+        get().showToast('正在生成回复，请稍候');
+        return false;
+      }
+      if (!state.settings?.configured) {
+        openSettingsPage(get);
+        get().showToast('请先配置 DeepSeek API Key');
+        return false;
+      }
+      const active = state.active;
+      if (!active) return false;
+      const index = active.messages.findIndex(
+        (message) => message.id === userMessageId && message.role === 'user'
+      );
+      if (index < 0) {
+        get().showToast('消息不存在');
+        return false;
+      }
+      const text = content.trim();
+      if (!text) {
+        get().showToast('消息内容不能为空');
+        return false;
+      }
+      const original = active.messages[index];
+      if (!original) return false;
+      const { apiContent: _oldApiContent, ...rest } = original;
+      const updatedUser: AppMessage = {
+        ...rest,
+        content: text,
+        ...(original.quote
+          ? { apiContent: formatQuoteForApi(text, original.quote) }
+          : {}),
+      };
+      const history = [...active.messages.slice(0, index), updatedUser];
+      const removedIds = active.messages
+        .slice(index + 1)
+        .map((message) => message.id);
+      const conversation: ChatConversation = {
+        ...active,
+        updatedAt: Date.now(),
+        messages: history,
+      };
+      return startAssistantReply({
+        conversation,
+        history,
+        settings: state.settings,
+        persist: {
+          mode: 'existing',
+          upsert: [updatedUser],
+          removeIds: removedIds,
+        },
+      });
+    },
+
+    rollbackToMessage: async (messageId) => {
+      const state = get();
+      if (state.streaming) {
+        get().showToast('正在生成回复，请稍候');
+        return false;
+      }
+      const active = state.active;
+      if (!active) return false;
+      const index = active.messages.findIndex(
+        (message) => message.id === messageId
+      );
+      if (index < 0) {
+        get().showToast('消息不存在');
+        return false;
+      }
+      const removed = active.messages.slice(index + 1);
+      if (removed.length === 0) return true;
+      const removedIds = removed.map((message) => message.id);
+      const now = Date.now();
+      const nextActive: ChatConversation = {
+        ...active,
+        messages: active.messages.slice(0, index + 1),
+        updatedAt: Math.max(active.updatedAt, now),
+      };
+      // 先更新界面再写库，避免等待期间用户发送/编辑导致数据库与界面分叉。
+      followUpSeq += 1;
+      set({
+        active: nextActive,
+        conversations: upsertSummary(get().conversations, nextActive),
+        followUps: [],
+      });
+      try {
+        const patched = await rpc.patchConversation(active.id, {
+          removeIds: removedIds,
+        });
+        if (!patched) {
+          await rpc.saveConversation(nextActive);
+        }
+        get().showToast('已回退到该消息');
+        return true;
+      } catch (error) {
+        const current = get();
+        if (
+          current.activeId === active.id &&
+          !current.streaming &&
+          current.active?.updatedAt === nextActive.updatedAt
+        ) {
+          set({
+            active,
+            conversations: upsertSummary(current.conversations, active),
+          });
+        }
+        get().showToast(
+          error instanceof Error ? error.message : '回退失败'
+        );
+        return false;
+      }
     },
 
     retryAssistant: async () => {

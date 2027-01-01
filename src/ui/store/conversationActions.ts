@@ -1,6 +1,8 @@
-import { downloadText } from '../../core/download';
+import { createBackup, serializeBackup } from '../../core/backup';
+import { sortConversationSummaries } from '../../core/conversationList';
+import { downloadBytes, downloadText } from '../../core/download';
+import { buildDshExport, DSH_MAX_SESSIONS } from '../../core/dshExport';
 import {
-  conversationsToJson,
   conversationToMarkdown,
   safeFilename,
 } from '../../core/historyExport';
@@ -19,12 +21,18 @@ type ConversationActions = Pick<
   | 'newChat'
   | 'selectConversation'
   | 'deleteConversation'
+  | 'renameConversation'
+  | 'setConversationPinned'
+  | 'searchConversations'
+  | 'openConversationPages'
   | 'clearContext'
   | 'setDraft'
   | 'clearQuote'
   | 'refreshConversations'
   | 'exportConversationMarkdown'
-  | 'exportAllJson'
+  | 'exportBackupJson'
+  | 'exportDshZip'
+  | 'importBackup'
   | 'clearAllHistory'
 >;
 
@@ -90,6 +98,7 @@ export function createConversationActions({
         active: null,
         draft: '',
         quote: null,
+        followUps: [],
         screenshot: null,
         streamBlockIndex: {},
       });
@@ -108,6 +117,7 @@ export function createConversationActions({
           activeId: id,
           active: sanitizeConversation(conversation),
           quote: null,
+          followUps: [],
           streamBlockIndex: {},
         });
         void writeLastConversationId(id);
@@ -124,13 +134,97 @@ export function createConversationActions({
         const conversations = get().conversations.filter((item) => item.id !== id);
         set({
           conversations,
-          ...(wasActive ? { activeId: null, active: null } : {}),
+          ...(wasActive
+            ? { activeId: null, active: null, followUps: [] }
+            : {}),
         });
         if (wasActive) {
           void writeLastConversationId(null);
         }
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '删除对话失败');
+      }
+    },
+
+    renameConversation: async (id, title) => {
+      const cleaned = title.trim().slice(0, 120);
+      if (!cleaned) {
+        return { ok: false, error: '标题不能为空' };
+      }
+      try {
+        const updated = await rpc.renameConversation(id, cleaned);
+        if (!updated) {
+          return { ok: false, error: '对话不存在' };
+        }
+        const state = get();
+        set({
+          conversations: state.conversations.map((item) =>
+            item.id === id ? { ...item, title: cleaned } : item
+          ),
+          ...(state.activeId === id && state.active
+            ? { active: { ...state.active, title: cleaned } }
+            : {}),
+        });
+        return { ok: true };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '重命名失败';
+        get().showToast(message);
+        return { ok: false, error: message };
+      }
+    },
+
+    setConversationPinned: async (id, pinned) => {
+      try {
+        const updated = await rpc.setConversationPinned(id, pinned);
+        if (!updated) {
+          return { ok: false, error: '对话不存在' };
+        }
+        const state = get();
+        const conversations = state.conversations.map((item) => {
+          if (item.id !== id) return item;
+          if (pinned) return { ...item, pinned: true };
+          const { pinned: _removed, ...rest } = item;
+          return rest;
+        });
+        let active = state.active;
+        if (state.activeId === id && active) {
+          if (pinned) {
+            active = { ...active, pinned: true };
+          } else {
+            const { pinned: _removed, ...rest } = active;
+            active = rest;
+          }
+        }
+        set({
+          conversations: sortConversationSummaries(conversations),
+          ...(state.activeId === id ? { active } : {}),
+        });
+        return { ok: true };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '保存失败';
+        get().showToast(message);
+        return { ok: false, error: message };
+      }
+    },
+
+    searchConversations: async (query) => {
+      try {
+        return await rpc.searchConversations(query);
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : '搜索失败');
+        return [];
+      }
+    },
+
+    openConversationPages: async (urls) => {
+      try {
+        await rpc.openPages(urls);
+        return { ok: true };
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : '打开页面失败';
+        get().showToast(message);
+        return { ok: false, error: message };
       }
     },
 
@@ -148,6 +242,7 @@ export function createConversationActions({
           active: null,
           draft: '',
           quote: null,
+          followUps: [],
           screenshot: null,
           queuedPending: null,
           streamBlockIndex: {},
@@ -193,18 +288,107 @@ export function createConversationActions({
       }
     },
 
-    exportAllJson: async () => {
+    exportBackupJson: async () => {
       try {
-        const all = await rpc.getAllConversations();
+        const [all, status, excerpts] = await Promise.all([
+          rpc.getAllConversations(),
+          rpc.getSettingsStatus(),
+          rpc.listExcerpts(),
+        ]);
+        const backup = createBackup(all, status, { excerpts });
         const date = new Date().toISOString().slice(0, 10);
         downloadText(
-          `deepseek-sidebar-history-${date}.json`,
-          conversationsToJson(all),
+          `deepseek-sidebar-backup-${date}.json`,
+          serializeBackup(backup),
           'application/json;charset=utf-8'
         );
-        get().showToast(`已导出 ${all.length} 个对话（JSON）`);
+        get().showToast(
+          `已导出完整备份：${all.length} 个对话、${excerpts.length} 条摘录（不含 API Key）`
+        );
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '导出失败');
+      }
+    },
+
+    exportDshZip: async () => {
+      try {
+        const all = await rpc.getAllConversations();
+        const result = buildDshExport(all);
+        if (result.conversationCount === 0) {
+          get().showToast('没有可导出的对话（需要至少一条用户提问）');
+          return;
+        }
+        downloadBytes(result.filename, result.zip, 'application/zip');
+        const skipped =
+          result.skippedConversations > 0
+            ? `，跳过 ${result.skippedConversations} 个无提问对话`
+            : '';
+        const limit =
+          result.conversationCount > DSH_MAX_SESSIONS
+            ? `（DSH 单次最多导入最近 ${DSH_MAX_SESSIONS} 个）`
+            : '';
+        get().showToast(
+          `已导出 DSH 兼容包：${result.conversationCount} 个对话${skipped}${limit}`
+        );
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : '导出失败');
+      }
+    },
+
+    importBackup: async (raw, overwrite) => {
+      if (get().streaming) {
+        const error = '正在生成回复，请稍后再导入备份';
+        get().showToast(error);
+        return { ok: false, error };
+      }
+      try {
+        const result = await rpc.restoreBackup(raw, overwrite);
+        const [settings, conversations] = await Promise.all([
+          rpc.getSettingsStatus(),
+          rpc.listConversations(),
+        ]);
+        const state = get();
+        let activeId = state.activeId;
+        let active = state.active;
+        if (activeId) {
+          try {
+            const refreshed = await rpc.getConversation(activeId);
+            if (refreshed) {
+              active = sanitizeConversation(refreshed);
+            } else {
+              activeId = null;
+              active = null;
+            }
+          } catch {
+            activeId = null;
+            active = null;
+          }
+        }
+        set({ settings, conversations, activeId, active, followUps: [] });
+        const message =
+          `已恢复 ${result.imported} 个对话、${result.excerptsImported} 条摘录` +
+          (result.overwritten > 0 ? `（覆盖 ${result.overwritten} 个）` : '') +
+          (result.skippedExisting > 0
+            ? `，跳过本机已有 ${result.skippedExisting} 个`
+            : '') +
+          (result.invalid > 0 ? `，忽略无效 ${result.invalid} 个` : '') +
+          (result.excerptsOverwritten > 0
+            ? `，覆盖 ${result.excerptsOverwritten} 条摘录`
+            : '') +
+          (result.excerptsSkippedExisting > 0
+            ? `，跳过已有 ${result.excerptsSkippedExisting} 条摘录`
+            : '') +
+          (result.invalidExcerpts > 0
+            ? `，忽略无效 ${result.invalidExcerpts} 条摘录`
+            : '') +
+          (result.settingsRestored ? '，设置已恢复' : '') +
+          '（API Key 未改动）';
+        get().showToast(message);
+        return { ok: true, message };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '导入失败';
+        get().showToast(message);
+        return { ok: false, error: message };
       }
     },
 
@@ -215,7 +399,7 @@ export function createConversationActions({
       }
       try {
         await rpc.clearAllConversations();
-        set({ conversations: [], activeId: null, active: null });
+        set({ conversations: [], activeId: null, active: null, followUps: [] });
         void writeLastConversationId(null);
         get().showToast('已清空本地历史');
       } catch (error) {

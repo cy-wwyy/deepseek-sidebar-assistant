@@ -1,6 +1,7 @@
 import type {
   ChatConversation,
   ChatPortResponse,
+  ConversationSearchResult,
   ConversationSummary,
   DisplayMode,
   PendingSelection,
@@ -23,6 +24,8 @@ export type SidebarState = {
   streamConversationId: string | null;
   streamBlockIndex: Record<number, number>;
   toast: string | null;
+  /** 最近一次助手回复后生成的推荐追问（最多 3 条）。 */
+  followUps: string[];
   screenshot: ScreenshotAttachment | null;
   screenshotLoading: boolean;
   queuedPending: PendingSelection | null;
@@ -40,14 +43,35 @@ export type SidebarState = {
   newChat: () => void;
   selectConversation: (id: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
+  renameConversation: (
+    id: string,
+    title: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  setConversationPinned: (
+    id: string,
+    pinned: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  searchConversations: (query: string) => Promise<ConversationSearchResult[]>;
+  openConversationPages: (
+    urls: string[]
+  ) => Promise<{ ok: boolean; error?: string }>;
   clearContext: () => Promise<void>;
   setDraft: (value: string) => void;
   clearQuote: () => void;
   send: () => Promise<void>;
+  sendFollowUp: (question: string) => Promise<void>;
   retryAssistant: () => Promise<void>;
+  regenerateMessage: (assistantMessageId: string) => Promise<boolean>;
+  editUserMessageAndResend: (
+    userMessageId: string,
+    content: string
+  ) => Promise<boolean>;
+  rollbackToMessage: (messageId: string) => Promise<boolean>;
   stop: () => void;
   setThinking: (value: boolean) => Promise<void>;
   setSearch: (value: boolean) => Promise<void>;
+  setLocalTools: (value: boolean) => Promise<void>;
+  setFollowUpSuggestions: (value: boolean) => Promise<void>;
   setTranslateTarget: (value: string) => Promise<void>;
   setDisplayMode: (value: DisplayMode) => Promise<void>;
   setSelectionToolbar: (value: boolean) => Promise<void>;
@@ -61,7 +85,12 @@ export type SidebarState = {
   removeScreenshot: () => void;
   refreshConversations: () => Promise<void>;
   exportConversationMarkdown: (id: string) => Promise<void>;
-  exportAllJson: () => Promise<void>;
+  exportBackupJson: () => Promise<void>;
+  exportDshZip: () => Promise<void>;
+  importBackup: (
+    raw: string,
+    overwrite: boolean
+  ) => Promise<{ ok: boolean; error?: string; message?: string }>;
   clearAllHistory: () => Promise<void>;
   showToast: (message: string) => void;
 };

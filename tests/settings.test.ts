@@ -83,12 +83,17 @@ describe('settings write serialization', () => {
     const status = await saveSettings({
       apiKey: '  sk-abc  ',
       thinking: true,
+      localTools: false,
       displayMode: 'floating',
       translateContextChars: 99999,
     });
 
     expect(status.configured).toBe(true);
     expect(status.thinking).toBe(true);
+    expect(status.localTools).toBe(false);
+    expect(status.followUpSuggestions).toBe(true);
+    await saveSettings({ followUpSuggestions: false });
+    expect((await getSettingsStatus()).followUpSuggestions).toBe(false);
     expect(status.displayMode).toBe('floating');
     expect(status.translateContextChars).toBe(3000);
     expect(stored[UI_SETTINGS_KEY]).toMatchObject({
@@ -103,6 +108,65 @@ describe('settings write serialization', () => {
     await pending;
 
     expect(status.thinking).toBe(true);
+  });
+
+  it('uses preset templates until the user explicitly saves templates', async () => {
+    const initial = await getSettingsStatus();
+    expect(initial.promptTemplates.length).toBeGreaterThanOrEqual(3);
+    expect(initial.promptTemplates.map((template) => template.name)).toContain(
+      '总结当前页面'
+    );
+
+    await saveSettings({ promptTemplates: [] });
+    expect((await getSettingsStatus()).promptTemplates).toEqual([]);
+
+    await chrome.storage.local.set({
+      [SETTINGS_KEY]: {
+        thinking: false,
+        search: false,
+        localTools: true,
+        translateTarget: '简体中文',
+        promptTemplates: [{ id: 'mine', name: '我的', content: '内容' }],
+      },
+    });
+    expect((await getSettingsStatus()).promptTemplates).toEqual([
+      { id: 'mine', name: '我的', content: '内容' },
+    ]);
+  });
+
+  it('saves custom instructions and prompt templates with sanitization', async () => {
+    const status = await saveSettings({
+      customInstructions: '  请简洁回答  ',
+      promptTemplates: [
+        { id: 't1', name: ' 总结 ', content: ' 总结要点 ' },
+        { id: '', name: '自动 ID', content: '内容' },
+        { id: 'bad', name: '   ', content: '无效' },
+      ],
+    });
+    expect(status.customInstructions).toBe('请简洁回答');
+    expect(status.promptTemplates).toEqual([
+      { id: 't1', name: '总结', content: '总结要点' },
+      { id: 'tpl-2', name: '自动 ID', content: '内容' },
+    ]);
+    expect((await getSettings()).promptTemplates).toHaveLength(2);
+
+    const cleared = await saveSettings({
+      customInstructions: '   ',
+      promptTemplates: [],
+    });
+    expect(cleared.customInstructions).toBe('');
+    expect(cleared.promptTemplates).toEqual([]);
+    expect((await getSettingsStatus()).customInstructions).toBe('');
+  });
+
+  it('defaults local page tools to enabled for older stored settings', async () => {
+    await chrome.storage.local.set({
+      deepseekSidebarSettings: { thinking: false, search: false, translateTarget: '简体中文' },
+    });
+    const status = await getSettingsStatus();
+    expect(status.localTools).toBe(true);
+    await saveSettings({ localTools: false });
+    expect((await getSettings()).localTools).toBe(false);
   });
 
   it('clamps context length into the allowed range', async () => {

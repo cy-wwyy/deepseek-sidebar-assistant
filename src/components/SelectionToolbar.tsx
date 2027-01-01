@@ -9,6 +9,7 @@ import { DEFAULT_TRANSLATE_CONTEXT_CHARS } from '../core/uiSettings';
 import { copyText } from '../lib/clipboard';
 import { extractSelectionContext } from '../lib/selectionContext';
 import {
+  IconBookmark,
   IconCheck,
   IconClose,
   IconCopy,
@@ -119,6 +120,7 @@ function computeLayout(
 export function SelectionToolbar({
   enabled = true,
   onAction,
+  onExcerpt,
   translateOptions = DEFAULT_TRANSLATE_OPTIONS,
 }: {
   enabled?: boolean;
@@ -127,6 +129,7 @@ export function SelectionToolbar({
     text: string,
     page: { title: string; url: string }
   ) => void;
+  onExcerpt?: (text: string, page: { title: string; url: string }) => void;
   translateOptions?: SelectionTranslateOptions;
 }) {
   const [visible, setVisible] = useState(false);
@@ -416,7 +419,7 @@ export function SelectionToolbar({
     window.innerHeight
   );
 
-  const run = (action: SelectionAction | 'copy') => {
+  const run = (action: SelectionAction | 'copy' | 'excerpt') => {
     if (action === 'translate') {
       translate();
       return;
@@ -426,11 +429,14 @@ export function SelectionToolbar({
     setVisible(false);
     setTranslation(null);
     rangeRef.current = null;
+    const page = { title: document.title, url: location.href };
     if (action === 'copy') {
       void copyText(text);
+    } else if (action === 'excerpt') {
+      onExcerpt?.(text, page);
     } else {
       // 划词翻译已改为页面内显示，其余动作交给外层（侧边栏或浮窗）处理。
-      onAction(action, text, { title: document.title, url: location.href });
+      onAction(action, text, page);
     }
     window.getSelection()?.removeAllRanges();
   };
@@ -502,6 +508,15 @@ export function SelectionToolbar({
         >
           <IconQuote size={15} />
           <span>引用</span>
+        </button>
+        <button
+          type="button"
+          className="dst-button"
+          onClick={() => run('excerpt')}
+          title="摘录选中文字（可添加笔记）"
+        >
+          <IconBookmark size={15} />
+          <span>摘录</span>
         </button>
         <span className="dst-divider" aria-hidden="true" />
         <button

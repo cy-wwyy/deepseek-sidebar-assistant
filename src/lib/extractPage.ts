@@ -7,6 +7,7 @@ import {
   type PageSliceOptions,
 } from '../core/page';
 import type { PageContext } from '../core/types';
+import { extractPageSection } from './pageStructure';
 
 type ExtractedPage = Omit<PageContext, 'tabId'>;
 
@@ -63,6 +64,25 @@ function extractFullPage(): ExtractedBase {
 export function extractPageFromDocument(
   options: PageSliceOptions = {}
 ): ExtractedPage {
+  if (typeof options.section === 'number') {
+    const section = extractPageSection(
+      document,
+      location.href,
+      options.section
+    );
+    const slice = slicePageText(section.text, options);
+    return {
+      title: section.title,
+      url: section.url,
+      text: slice.text,
+      charCount: slice.charCount,
+      truncated: slice.truncated,
+      offset: slice.offset,
+      returnedChars: slice.returnedChars,
+      extractedBy: 'section',
+      section: section.section,
+    };
+  }
   const full = extractFullPage();
   const slice = slicePageText(full.text, options);
   return {

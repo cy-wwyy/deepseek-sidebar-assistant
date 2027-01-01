@@ -22,6 +22,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     streamConversationId: null,
     streamBlockIndex: {},
     toast: null,
+    followUps: [],
     screenshot: null,
     screenshotLoading: false,
     queuedPending: null,

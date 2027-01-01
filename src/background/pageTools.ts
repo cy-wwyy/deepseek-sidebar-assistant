@@ -1,4 +1,5 @@
 import {
+  MAX_LOCATE_TEXT_CHARS,
   MAX_PAGE_CHARS,
   MAX_PAGE_SEARCH_RESULTS,
   PageSearchValidationError,
@@ -7,26 +8,17 @@ import {
   type PageSliceOptions,
 } from '../core/page';
 import { hasPageAccess } from '../core/pageAccess';
-import type { PageContext } from '../core/types';
+import type {
+  PageContext,
+  PageImageListResult,
+  PageImageReadResult,
+  PageLocateResult,
+  PageOutlineResult,
+  VisiblePageContextResult,
+} from '../core/types';
 
-async function sendPageExtract(
-  tabId: number,
-  options: PageSliceOptions = {}
-): Promise<Omit<PageContext, 'tabId'>> {
-  const response = (await chrome.tabs.sendMessage(tabId, {
-    type: 'page:extract',
-    ...(typeof options.offset === 'number' ? { offset: options.offset } : {}),
-    ...(typeof options.limit === 'number' ? { limit: options.limit } : {}),
-  })) as
-    | { ok: true; data: Omit<PageContext, 'tabId'> }
-    | { ok: false; error?: string }
-    | undefined;
-
-  if (!response?.ok) {
-    throw new Error(response?.error || '页面读取失败');
-  }
-  return response.data;
-}
+const PAGE_TOOL_NOT_READY =
+  '页面工具尚未就绪，请刷新当前网页后重试（chrome:// 等受限页面无法读取）';
 
 export async function requirePageAccess(): Promise<void> {
   if (!(await hasPageAccess())) {
@@ -39,14 +31,16 @@ export async function extractPageFromTab(
   options: PageSliceOptions = {}
 ): Promise<PageContext> {
   // 权限可能在页面注入脚本后被撤销，读取前始终重新校验。
-  await requirePageAccess();
-  // 页面脚本在用户授权后动态注册；已打开的页面可能尚未注入，需要刷新一次。
-  try {
-    return { ...(await sendPageExtract(tabId, options)), tabId };
-  } catch {
-    await requirePageAccess();
-    throw new Error('页面工具尚未就绪，请刷新当前网页后重试（chrome:// 等受限页面无法读取）');
-  }
+  // 通过 callPageRequest 区分传输失败与页面侧业务错误（如章节编号不存在）。
+  const data = await callPageRequest<Omit<PageContext, 'tabId'>>(tabId, {
+    type: 'page:extract',
+    ...(typeof options.section === 'number'
+      ? { section: options.section }
+      : {}),
+    ...(typeof options.offset === 'number' ? { offset: options.offset } : {}),
+    ...(typeof options.limit === 'number' ? { limit: options.limit } : {}),
+  });
+  return { ...data, tabId };
 }
 
 async function sendPageSearch(
@@ -87,6 +81,124 @@ export async function searchPageFromTab(
     await requirePageAccess();
     throw new Error('页面工具尚未就绪，请刷新当前网页后重试（chrome:// 等受限页面无法读取）');
   }
+}
+
+class PageToolTransportError extends Error {}
+
+async function sendPageRequest<T>(
+  tabId: number,
+  message: Record<string, unknown>
+): Promise<T> {
+  let response:
+    | { ok: true; data: T }
+    | { ok: false; error?: string }
+    | undefined;
+  try {
+    response = (await chrome.tabs.sendMessage(tabId, message)) as
+      | { ok: true; data: T }
+      | { ok: false; error?: string }
+      | undefined;
+  } catch (error) {
+    throw new PageToolTransportError(
+      error instanceof Error ? error.message : '页面通信失败'
+    );
+  }
+  if (!response) {
+    throw new PageToolTransportError('页面脚本没有响应');
+  }
+  if (!response.ok) {
+    throw new Error(response.error || '页面操作失败');
+  }
+  return response.data;
+}
+
+async function callPageRequest<T>(
+  tabId: number,
+  message: Record<string, unknown>
+): Promise<T> {
+  await requirePageAccess();
+  try {
+    return await sendPageRequest<T>(tabId, message);
+  } catch (error) {
+    if (error instanceof PageToolTransportError) {
+      await requirePageAccess();
+      throw new Error(PAGE_TOOL_NOT_READY);
+    }
+    throw error;
+  }
+}
+
+export function getPageOutlineFromTab(
+  tabId: number
+): Promise<PageOutlineResult> {
+  return callPageRequest<PageOutlineResult>(tabId, { type: 'page:outline' });
+}
+
+export function getVisiblePageContextFromTab(
+  tabId: number
+): Promise<VisiblePageContextResult> {
+  return callPageRequest<VisiblePageContextResult>(tabId, {
+    type: 'page:visible-context',
+  });
+}
+
+export function getPageImagesFromTab(
+  tabId: number
+): Promise<PageImageListResult> {
+  return callPageRequest<PageImageListResult>(tabId, { type: 'page:images' });
+}
+
+export function readPageImageFromTab(
+  tabId: number,
+  locator: { index?: number; url?: string }
+): Promise<PageImageReadResult> {
+  const message: Record<string, unknown> = { type: 'page:read-image' };
+  if (typeof locator.index === 'number') message.index = locator.index;
+  if (typeof locator.url === 'string' && locator.url.trim()) {
+    message.url = locator.url.trim();
+  }
+  return callPageRequest<PageImageReadResult>(tabId, message);
+}
+
+export function scrollToPageSectionInTab(
+  tabId: number,
+  index: number,
+  title: string,
+  expectedUrl?: string
+): Promise<PageLocateResult> {
+  if (!Number.isInteger(index) || index < 1) {
+    return Promise.reject(new Error('无效的章节编号'));
+  }
+  const text = title.trim();
+  if (!text) {
+    return Promise.reject(new Error('缺少章节标题'));
+  }
+  const url = expectedUrl?.trim();
+  return callPageRequest<PageLocateResult>(tabId, {
+    type: 'page:scroll-section',
+    index,
+    text,
+    ...(url ? { expectedUrl: url } : {}),
+  });
+}
+
+export function locateTextInTab(
+  tabId: number,
+  text: string
+): Promise<PageLocateResult> {
+  const query = text.trim();
+  if (!query) {
+    return Promise.reject(new Error('缺少要定位的文字'));
+  }
+  if (query.length > MAX_LOCATE_TEXT_CHARS) {
+    return Promise.reject(
+      new Error(`要定位的文字过长（最多 ${MAX_LOCATE_TEXT_CHARS} 字）`)
+    );
+  }
+  return callPageRequest<PageLocateResult>(tabId, {
+    type: 'page:locate',
+    text: query,
+  });
 }
 
 async function resolveActiveTabId(port: chrome.runtime.Port): Promise<number> {
@@ -158,7 +270,23 @@ export function getPageToolOptions(input: unknown): PageSliceOptions {
   const rawLimit = toFiniteNumber(record.limit) ?? MAX_PAGE_CHARS;
   const offset = Math.max(0, Math.floor(rawOffset));
   const limit = Math.min(MAX_PAGE_CHARS, Math.max(1, Math.floor(rawLimit)));
-  return { offset, limit };
+  let section: number | undefined;
+  if (
+    record.section !== undefined &&
+    record.section !== null &&
+    record.section !== ''
+  ) {
+    const parsed = toFiniteNumber(record.section);
+    if (parsed === undefined || !Number.isInteger(parsed) || parsed < 1) {
+      throw new Error('section 必须是从 get_page_outline 获取的正整数章节编号');
+    }
+    section = parsed;
+  }
+  return {
+    offset,
+    limit,
+    ...(section !== undefined ? { section } : {}),
+  };
 }
 
 export function getPageSearchOptions(input: unknown): PageSearchOptions {

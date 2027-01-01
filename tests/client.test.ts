@@ -7,7 +7,7 @@ import type { ChatEvent } from '../src/core/types';
 
 const sse = [
   'event: message_start',
-  'data: {"type":"message_start","message":{"id":"m1","model":"deepseek-flash"}}',
+  'data: {"type":"message_start","message":{"id":"m1","model":"deepseek-flash","usage":{"input_tokens":12,"output_tokens":1}}}',
   '',
   'event: content_block_start',
   'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}',
@@ -76,6 +76,12 @@ describe('streamDeepSeekResponse', () => {
       'message_delta',
       'done',
     ]);
+    expect(events).toContainEqual({
+      type: 'start',
+      messageId: 'm1',
+      model: 'deepseek-flash',
+      usage: { input_tokens: 12, output_tokens: 1 },
+    });
     expect(events).toContainEqual({
       type: 'block_delta',
       index: 1,

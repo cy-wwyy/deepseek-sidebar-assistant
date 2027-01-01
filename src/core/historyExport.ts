@@ -56,18 +56,6 @@ export function conversationToMarkdown(conversation: ChatConversation): string {
   return `# ${conversation.title || '新对话'}\n\n导出时间：${new Date().toISOString()}\n\n${assistantText(conversation)}${sources}\n`;
 }
 
-export function conversationsToJson(conversations: ChatConversation[]): string {
-  return JSON.stringify(
-    {
-      exportedAt: new Date().toISOString(),
-      app: 'DeepSeek 侧边栏助手',
-      conversations,
-    },
-    null,
-    2
-  );
-}
-
 export function safeFilename(title: string): string {
   const cleaned = title
     .replace(/[\\/:*?"<>|]/g, '_')

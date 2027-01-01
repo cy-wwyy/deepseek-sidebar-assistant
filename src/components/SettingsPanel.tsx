@@ -1,10 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { MAX_BACKUP_BYTES } from '../core/backup';
+import { createId } from '../core/id';
+import {
+  MAX_CUSTOM_INSTRUCTIONS_CHARS,
+  MAX_PROMPT_TEMPLATES,
+  MAX_PROMPT_TEMPLATE_CONTENT_CHARS,
+  MAX_PROMPT_TEMPLATE_NAME_CHARS,
+  type PromptTemplate,
+} from '../core/prompts';
 import {
   DEFAULT_TRANSLATE_CONTEXT_CHARS,
   MAX_TRANSLATE_CONTEXT_CHARS,
   MIN_TRANSLATE_CONTEXT_CHARS,
 } from '../core/uiSettings';
 import { hasPageAccess, PAGE_ORIGINS } from '../core/pageAccess';
+import * as rpc from '../core/rpc';
 import { useSidebarStore } from '../ui/store';
 
 type Feedback = { kind: 'ok' | 'error'; text: string } | null;
@@ -16,6 +26,10 @@ export function SettingsPanel() {
   const clearKey = useSidebarStore((state) => state.clearKey);
   const setThinking = useSidebarStore((state) => state.setThinking);
   const setSearch = useSidebarStore((state) => state.setSearch);
+  const setLocalTools = useSidebarStore((state) => state.setLocalTools);
+  const setFollowUpSuggestions = useSidebarStore(
+    (state) => state.setFollowUpSuggestions
+  );
   const setTranslateTarget = useSidebarStore((state) => state.setTranslateTarget);
   const setDisplayMode = useSidebarStore((state) => state.setDisplayMode);
   const setSelectionToolbar = useSidebarStore((state) => state.setSelectionToolbar);
@@ -32,7 +46,11 @@ export function SettingsPanel() {
   const exportConversationMarkdown = useSidebarStore(
     (state) => state.exportConversationMarkdown
   );
-  const exportAllJson = useSidebarStore((state) => state.exportAllJson);
+  const exportBackupJson = useSidebarStore(
+    (state) => state.exportBackupJson
+  );
+  const exportDshZip = useSidebarStore((state) => state.exportDshZip);
+  const importBackup = useSidebarStore((state) => state.importBackup);
   const clearAllHistory = useSidebarStore((state) => state.clearAllHistory);
   const [exportId, setExportId] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -46,6 +64,23 @@ export function SettingsPanel() {
   const [pageBusy, setPageBusy] = useState(false);
   const [screenshotAccess, setScreenshotAccess] = useState<boolean | null>(null);
   const [screenshotBusy, setScreenshotBusy] = useState(false);
+  const [backupBusy, setBackupBusy] = useState<
+    'json' | 'dsh' | 'import' | null
+  >(null);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<Feedback>(null);
+  const backupFileRef = useRef<HTMLInputElement>(null);
+  const [customInstructionsInput, setCustomInstructionsInput] = useState('');
+  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const [templateName, setTemplateName] = useState('');
+  const [templateContent, setTemplateContent] = useState('');
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(
+    null
+  );
+  const [promptBusy, setPromptBusy] = useState<
+    'instructions' | 'templates' | null
+  >(null);
+  const [promptFeedback, setPromptFeedback] = useState<Feedback>(null);
 
   const configured = Boolean(settings?.configured);
   const selectedExportId =
@@ -89,6 +124,14 @@ export function SettingsPanel() {
       setContextCharsInput(String(settings.translateContextChars));
     }
   }, [settings?.translateContextChars]);
+
+  useEffect(() => {
+    setCustomInstructionsInput(settings?.customInstructions ?? '');
+  }, [settings?.customInstructions]);
+
+  useEffect(() => {
+    setTemplates(settings?.promptTemplates ?? []);
+  }, [settings?.promptTemplates]);
 
   const handleSave = async () => {
     if (!apiKey.trim()) {
@@ -163,6 +206,180 @@ export function SettingsPanel() {
     setContextCharsInput(String(value));
     await setTranslateContextChars(value);
     setFeedback({ kind: 'ok', text: `上下文长度已保存：选区前后各最多 ${value} 个字符` });
+  };
+
+  const handleExportBackupJson = async () => {
+    setBackupBusy('json');
+    setBackupFeedback(null);
+    try {
+      await exportBackupJson();
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleExportDshZip = async () => {
+    setBackupBusy('dsh');
+    setBackupFeedback(null);
+    try {
+      await exportDshZip();
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleImportBackupFile = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      setBackupFeedback({
+        kind: 'error',
+        text: `备份文件过大（最大 ${Math.floor(MAX_BACKUP_BYTES / 1024 / 1024)} MB）`,
+      });
+      return;
+    }
+    const confirmed = window.confirm(
+      `从「${file.name}」导入备份？\n\n` +
+        '将导入对话、摘录并恢复设置（不含 API Key）；' +
+        (overwriteExisting
+          ? '本机同 ID 对话与摘录会被备份覆盖。'
+          : '本机已有同 ID 对话与摘录会保留，不会覆盖；同页同原文摘录的笔记会合并。')
+    );
+    if (!confirmed) return;
+    setBackupBusy('import');
+    setBackupFeedback(null);
+    try {
+      const raw = await file.text();
+      const result = await importBackup(raw, overwriteExisting);
+      setBackupFeedback(
+        result.ok
+          ? { kind: 'ok', text: result.message ?? '已导入备份' }
+          : { kind: 'error', text: result.error || '导入失败' }
+      );
+    } catch (error) {
+      setBackupFeedback({
+        kind: 'error',
+        text: error instanceof Error ? error.message : '读取备份文件失败',
+      });
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleSaveCustomInstructions = async () => {
+    const value = customInstructionsInput.trim();
+    if (value.length > MAX_CUSTOM_INSTRUCTIONS_CHARS) {
+      setPromptFeedback({
+        kind: 'error',
+        text: `附加系统指令过长（最多 ${MAX_CUSTOM_INSTRUCTIONS_CHARS} 字）`,
+      });
+      return;
+    }
+    setPromptBusy('instructions');
+    setPromptFeedback(null);
+    const result = await saveSettings({ customInstructions: value });
+    setPromptBusy(null);
+    if (result.ok) {
+      setCustomInstructionsInput(value);
+      setPromptFeedback({
+        kind: 'ok',
+        text: value ? '附加系统指令已保存' : '附加系统指令已清空',
+      });
+    } else {
+      setPromptFeedback({
+        kind: 'error',
+        text: result.error || '保存附加系统指令失败',
+      });
+    }
+  };
+
+  const resetTemplateForm = () => {
+    setTemplateName('');
+    setTemplateContent('');
+    setEditingTemplateId(null);
+  };
+
+  const handleSaveTemplate = async () => {
+    const name = templateName
+      .trim()
+      .slice(0, MAX_PROMPT_TEMPLATE_NAME_CHARS);
+    const content = templateContent
+      .trim()
+      .slice(0, MAX_PROMPT_TEMPLATE_CONTENT_CHARS);
+    if (!name) {
+      setPromptFeedback({ kind: 'error', text: '请输入模板名称' });
+      return;
+    }
+    if (!content) {
+      setPromptFeedback({ kind: 'error', text: '请输入模板内容' });
+      return;
+    }
+    if (!editingTemplateId && templates.length >= MAX_PROMPT_TEMPLATES) {
+      setPromptFeedback({
+        kind: 'error',
+        text: `模板数量已达上限（最多 ${MAX_PROMPT_TEMPLATES} 个）`,
+      });
+      return;
+    }
+    const editing = editingTemplateId !== null;
+    const next = editing
+      ? templates.map((template) =>
+          template.id === editingTemplateId
+            ? { ...template, name, content }
+            : template
+        )
+      : [...templates, { id: createId('tpl'), name, content }];
+    setPromptBusy('templates');
+    setPromptFeedback(null);
+    const result = await saveSettings({ promptTemplates: next });
+    setPromptBusy(null);
+    if (!result.ok) {
+      setPromptFeedback({
+        kind: 'error',
+        text: result.error || '保存模板失败',
+      });
+      return;
+    }
+    setTemplates(next);
+    resetTemplateForm();
+    setPromptFeedback({
+      kind: 'ok',
+      text: editing ? `模板「${name}」已更新` : `模板「${name}」已添加`,
+    });
+  };
+
+  const handleEditTemplate = (template: PromptTemplate) => {
+    setEditingTemplateId(template.id);
+    setTemplateName(template.name);
+    setTemplateContent(template.content);
+    setPromptFeedback(null);
+  };
+
+  const handleDeleteTemplate = async (template: PromptTemplate) => {
+    if (!window.confirm(`删除指令模板「${template.name}」？`)) return;
+    const next = templates.filter((item) => item.id !== template.id);
+    setPromptBusy('templates');
+    setPromptFeedback(null);
+    const result = await saveSettings({ promptTemplates: next });
+    setPromptBusy(null);
+    if (!result.ok) {
+      setPromptFeedback({
+        kind: 'error',
+        text: result.error || '删除模板失败',
+      });
+      return;
+    }
+    setTemplates(next);
+    if (editingTemplateId === template.id) {
+      resetTemplateForm();
+    }
+    setPromptFeedback({
+      kind: 'ok',
+      text: `模板「${template.name}」已删除`,
+    });
   };
 
   return (
@@ -461,6 +678,161 @@ export function SettingsPanel() {
             onChange={(event) => void setSearch(event.target.checked)}
           />
         </label>
+        <label className="ds-switch-row">
+          <span>
+            <strong>本地页面工具</strong>
+            <small>
+              允许模型按需读取当前页正文、搜索页面、查看目录与阅读位置、定位原文以及读取页面图片。关闭后不向模型声明这些本地工具，只能基于对话内容回答。
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings?.localTools ?? true}
+            onChange={(event) => void setLocalTools(event.target.checked)}
+          />
+        </label>
+        <label className="ds-switch-row">
+          <span>
+            <strong>继续追问</strong>
+            <small>
+              模型回复后在输入框上方自动生成 3 条相关追问，点击即可直接发送；关闭后不生成也不显示。生成追问会把最近对话片段发送给 DeepSeek。
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings?.followUpSuggestions ?? true}
+            onChange={(event) =>
+              void setFollowUpSuggestions(event.target.checked)
+            }
+          />
+        </label>
+      </section>
+
+      <section className="ds-settings-section">
+        <h3>自定义提示词</h3>
+        <p className="ds-settings-hint">
+          附加系统指令会追加在默认系统提示词之后，用于调整回答风格、语言、格式或关注点；不会替换默认提示词，也不能覆盖页面工具协议与安全约束。
+        </p>
+        <textarea
+          className="ds-textarea"
+          rows={4}
+          maxLength={MAX_CUSTOM_INSTRUCTIONS_CHARS}
+          value={customInstructionsInput}
+          aria-label="附加系统指令"
+          placeholder="例如：回答尽量简洁，先给结论；涉及代码时给出可运行示例。"
+          onChange={(event) => setCustomInstructionsInput(event.target.value)}
+        />
+        <div className="ds-settings-actions">
+          <button
+            type="button"
+            className="ds-button"
+            disabled={promptBusy !== null}
+            onClick={() => void handleSaveCustomInstructions()}
+          >
+            {promptBusy === 'instructions' ? '保存中…' : '保存附加指令'}
+          </button>
+          <span className="ds-char-count">
+            {customInstructionsInput.length}/{MAX_CUSTOM_INSTRUCTIONS_CHARS}
+          </span>
+        </div>
+
+        <h3 style={{ marginTop: 18 }}>指令模板</h3>
+        <p className="ds-settings-hint">
+          在输入框中输入 “/”（或中文顿号 “、”、全角 “／”）可快速筛选并插入模板内容；模板只保存在本机，最多{' '}
+          {MAX_PROMPT_TEMPLATES} 个，内置预设可自由编辑或删除。输入框还支持内置指令{' '}
+          <code>/new</code>（创建新会话）和 <code>/clear</code>（清空上下文并删除当前对话）。
+        </p>
+        {templates.length > 0 ? (
+          <ul className="ds-template-list">
+            {templates.map((template) => (
+              <li
+                key={template.id}
+                className={`ds-template-item ${
+                  editingTemplateId === template.id ? 'is-editing' : ''
+                }`}
+              >
+                <div className="ds-template-item-head">
+                  <strong>/{template.name}</strong>
+                  <div className="ds-template-item-actions">
+                    <button
+                      type="button"
+                      className="ds-button ds-button-small"
+                      disabled={promptBusy !== null}
+                      onClick={() => handleEditTemplate(template)}
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="ds-button ds-button-small ds-button-danger"
+                      disabled={promptBusy !== null}
+                      onClick={() => void handleDeleteTemplate(template)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+                <p className="ds-template-item-content">{template.content}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="ds-settings-hint">还没有指令模板，可在下方添加。</p>
+        )}
+        <div className="ds-template-form">
+          <input
+            className="ds-input"
+            value={templateName}
+            maxLength={MAX_PROMPT_TEMPLATE_NAME_CHARS}
+            placeholder={`模板名称（最多 ${MAX_PROMPT_TEMPLATE_NAME_CHARS} 字，如：总结要点）`}
+            aria-label="模板名称"
+            onChange={(event) => setTemplateName(event.target.value)}
+          />
+          <textarea
+            className="ds-textarea"
+            rows={3}
+            maxLength={MAX_PROMPT_TEMPLATE_CONTENT_CHARS}
+            value={templateContent}
+            placeholder="模板内容（选择后插入输入框的完整文字）"
+            aria-label="模板内容"
+            onChange={(event) => setTemplateContent(event.target.value)}
+          />
+          <div className="ds-settings-actions">
+            <button
+              type="button"
+              className="ds-button ds-button-primary"
+              disabled={promptBusy !== null}
+              onClick={() => void handleSaveTemplate()}
+            >
+              {promptBusy === 'templates'
+                ? '保存中…'
+                : editingTemplateId
+                  ? '保存修改'
+                  : '添加模板'}
+            </button>
+            {editingTemplateId ? (
+              <button
+                type="button"
+                className="ds-button"
+                disabled={promptBusy !== null}
+                onClick={resetTemplateForm}
+              >
+                取消编辑
+              </button>
+            ) : null}
+            <span className="ds-char-count">
+              {templateContent.length}/{MAX_PROMPT_TEMPLATE_CONTENT_CHARS}
+            </span>
+          </div>
+        </div>
+        {promptFeedback ? (
+          <div
+            className={`ds-feedback ${promptFeedback.kind === 'error' ? 'is-error' : 'is-ok'}`}
+            role="status"
+          >
+            {promptFeedback.text}
+          </div>
+        ) : null}
       </section>
 
       <section className="ds-settings-section">
@@ -607,9 +979,11 @@ export function SettingsPanel() {
           <button
             type="button"
             className="ds-button"
-            onClick={() => void exportAllJson()}
+            onClick={() => {
+              void rpc.openExcerptsPage().catch(() => undefined);
+            }}
           >
-            导出全部（JSON）
+            打开摘录与笔记
           </button>
           <button
             type="button"
@@ -623,6 +997,77 @@ export function SettingsPanel() {
             清空全部历史
           </button>
         </div>
+      </section>
+
+      <section className="ds-settings-section">
+        <h3>备份与恢复</h3>
+        <p className="ds-settings-hint">
+          完整备份包含全部对话、摘录与笔记、本机设置（深度思考、智能搜索、显示与翻译设置等），不包含
+          API Key。截图会随对话一起保存，备份文件可能较大（导入上限{' '}
+          {Math.floor(MAX_BACKUP_BYTES / 1024 / 1024)} MB）。
+        </p>
+        <div className="ds-settings-actions">
+          <button
+            type="button"
+            className="ds-button"
+            disabled={backupBusy !== null}
+            onClick={() => void handleExportBackupJson()}
+          >
+            {backupBusy === 'json' ? '导出中…' : '导出完整备份（JSON）'}
+          </button>
+          <button
+            type="button"
+            className="ds-button"
+            disabled={backupBusy !== null}
+            onClick={() => void handleExportDshZip()}
+          >
+            {backupBusy === 'dsh' ? '导出中…' : '导出 DSH 兼容包（ZIP）'}
+          </button>
+          <button
+            type="button"
+            className="ds-button"
+            disabled={backupBusy !== null}
+            onClick={() => backupFileRef.current?.click()}
+          >
+            {backupBusy === 'import' ? '导入中…' : '导入备份（JSON）'}
+          </button>
+          <input
+            ref={backupFileRef}
+            className="ds-hidden-file-input"
+            type="file"
+            accept=".json,application/json"
+            onChange={(event) => void handleImportBackupFile(event)}
+          />
+        </div>
+        <p className="ds-settings-hint" style={{ marginTop: 10 }}>
+          DSH 兼容包（deepseek_data-*.zip）用于 DeepSeek Harness 的“设置 →
+          通用设置 → 导入 DeepSeek
+          会话”。保留提问、回答、思考、引用来源和用户截图；页面工具调用过程不会导出，DSH
+          单次最多导入最近 1000 个会话。
+        </p>
+        <label className="ds-switch-row">
+          <span>
+            <strong>导入时覆盖同 ID 对话与摘录</strong>
+            <small>
+              默认关闭：本机已存在的同 ID 对话与摘录保留，仅导入新内容（同页同原文摘录的笔记会合并）；设置始终按备份恢复（不含
+              API Key）。
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            checked={overwriteExisting}
+            disabled={backupBusy !== null}
+            onChange={(event) => setOverwriteExisting(event.target.checked)}
+          />
+        </label>
+        {backupFeedback ? (
+          <div
+            className={`ds-feedback ${backupFeedback.kind === 'error' ? 'is-error' : 'is-ok'}`}
+            role="status"
+          >
+            {backupFeedback.text}
+          </div>
+        ) : null}
       </section>
 
       <section className="ds-settings-section">

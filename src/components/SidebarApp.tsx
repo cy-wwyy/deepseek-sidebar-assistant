@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { searchMessages } from '../core/messageSearch';
 import { SETTINGS_KEY } from '../core/settings';
 import * as rpc from '../core/rpc';
 import { UI_SETTINGS_KEY } from '../core/uiSettings';
 import { useSidebarStore } from '../ui/store';
 import { Composer } from './Composer';
+import { FollowUpSuggestions } from './FollowUpSuggestions';
 import {
+  IconBookmark,
+  IconChevronDown,
+  IconChevronUp,
   IconClose,
   IconMaximize,
   IconMinimize,
   IconPanelLeft,
+  IconSearch,
   IconSettings,
 } from './icons';
 import { MessageList } from './MessageList';
@@ -35,7 +41,42 @@ export function SidebarApp({
   const showToast = useSidebarStore((state) => state.showToast);
   const takePending = useSidebarStore((state) => state.takePending);
   const [siderOpen, setSiderOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const setupOpened = useRef(false);
+  const searchMatches = useMemo(
+    () => searchMessages(active?.messages ?? [], searchQuery),
+    [active?.messages, searchQuery]
+  );
+  const activeSearchMatch =
+    searchMatches.length > 0
+      ? searchMatches[Math.min(searchIndex, searchMatches.length - 1)]
+      : undefined;
+  const highlightedMessageId = searchOpen
+    ? activeSearchMatch?.messageId
+    : undefined;
+
+  useEffect(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchIndex(0);
+  }, [active?.id]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      searchInputRef.current?.focus();
+    }
+  }, [searchOpen]);
+
+  const moveSearchMatch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    setSearchIndex((current) => {
+      const safe = Math.min(current, searchMatches.length - 1);
+      return (safe + delta + searchMatches.length) % searchMatches.length;
+    });
+  };
 
   useEffect(() => {
     // 只有原生侧边栏消费 background 暂存的待处理划词；浮窗使用本地 pending。
@@ -124,6 +165,34 @@ export function SidebarApp({
           <button
             type="button"
             className="ds-icon-button"
+            title="在对话中搜索"
+            aria-label="在对话中搜索"
+            onClick={() => {
+              setSearchOpen((open) => {
+                if (open) {
+                  setSearchQuery('');
+                  setSearchIndex(0);
+                }
+                return !open;
+              });
+            }}
+          >
+            <IconSearch size={14} />
+          </button>
+          <button
+            type="button"
+            className="ds-icon-button"
+            title="摘录与笔记"
+            aria-label="摘录与笔记"
+            onClick={() => {
+              void rpc.openExcerptsPage().catch(() => undefined);
+            }}
+          >
+            <IconBookmark size={14} />
+          </button>
+          <button
+            type="button"
+            className="ds-icon-button"
             title="设置"
             aria-label="设置"
             onClick={() => {
@@ -158,12 +227,84 @@ export function SidebarApp({
 
         <div className="ds-content">
           <div className="ds-view">
+            {searchOpen ? (
+              <div className="ds-message-search" role="search">
+                <span className="ds-message-search-icon" aria-hidden="true">
+                  <IconSearch size={13} />
+                </span>
+                <input
+                  ref={searchInputRef}
+                  className="ds-message-search-input"
+                  value={searchQuery}
+                  placeholder="在当前对话中搜索"
+                  aria-label="在当前对话中搜索"
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value);
+                    setSearchIndex(0);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      moveSearchMatch(event.shiftKey ? -1 : 1);
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      setSearchOpen(false);
+                      setSearchQuery('');
+                      setSearchIndex(0);
+                    }
+                  }}
+                />
+                <span className="ds-message-search-count" aria-live="polite">
+                  {searchQuery.trim()
+                    ? searchMatches.length > 0
+                      ? `${Math.min(searchIndex, searchMatches.length - 1) + 1}/${searchMatches.length}`
+                      : '无匹配'
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  className="ds-message-search-nav"
+                  title="上一条匹配"
+                  aria-label="上一条匹配"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => moveSearchMatch(-1)}
+                >
+                  <IconChevronUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="ds-message-search-nav"
+                  title="下一条匹配"
+                  aria-label="下一条匹配"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => moveSearchMatch(1)}
+                >
+                  <IconChevronDown size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="ds-message-search-nav"
+                  title="关闭搜索"
+                  aria-label="关闭搜索"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setSearchQuery('');
+                    setSearchIndex(0);
+                  }}
+                >
+                  <IconClose size={13} />
+                </button>
+              </div>
+            ) : null}
             <MessageList
               key={active?.id ?? 'empty'}
               messages={active?.messages ?? []}
               streaming={streaming}
+              highlightedMessageId={highlightedMessageId}
             />
             <div className="ds-input-container">
+              <FollowUpSuggestions />
               <Composer />
             </div>
           </div>

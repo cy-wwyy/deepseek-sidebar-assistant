@@ -1,11 +1,16 @@
+import type { BackupRestoreResult } from './backup';
 import type {
   ChatConversation,
+  Excerpt,
+  ExcerptAddResult,
   ChatPortMessage,
   ChatPortResponse,
   ConversationPatch,
+  ConversationSearchResult,
   ConversationSummary,
   FloatingGeometryState,
   FloatingUiState,
+  PageLocateResult,
   PendingSelection,
   SettingsSavePatch,
   SettingsStatus,
@@ -76,6 +81,33 @@ export function getConversation(id: string): Promise<ChatConversation | null> {
   return sendRpc<ChatConversation | null>({ type: 'conversations:get', id });
 }
 
+export function searchConversations(
+  query: string
+): Promise<ConversationSearchResult[]> {
+  return sendRpc<ConversationSearchResult[]>({
+    type: 'conversations:search',
+    query,
+  });
+}
+
+export function renameConversation(
+  id: string,
+  title: string
+): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'conversations:rename', id, title });
+}
+
+export function setConversationPinned(
+  id: string,
+  pinned: boolean
+): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'conversations:pin', id, pinned });
+}
+
+export function openPages(urls: string[]): Promise<{ opened: number }> {
+  return sendRpc<{ opened: number }>({ type: 'pages:open', urls });
+}
+
 export function saveConversation(conversation: ChatConversation): Promise<boolean> {
   return sendRpc<boolean>({ type: 'conversations:save', conversation });
 }
@@ -95,6 +127,82 @@ export function getAllConversations(): Promise<ChatConversation[]> {
   return sendRpc<ChatConversation[]>({ type: 'conversations:export-all' });
 }
 
+export function listExcerpts(): Promise<Excerpt[]> {
+  return sendRpc<Excerpt[]>({ type: 'excerpts:list' });
+}
+
+export function addExcerpt(input: {
+  text: string;
+  page: { title: string; url: string };
+}): Promise<ExcerptAddResult> {
+  return sendRpc<ExcerptAddResult>({ type: 'excerpts:add', ...input });
+}
+
+export function addExcerptNote(
+  excerptId: string,
+  text: string
+): Promise<Excerpt> {
+  return sendRpc<Excerpt>({
+    type: 'excerpts:add-note',
+    excerptId,
+    text,
+  });
+}
+
+export function updateExcerptNote(
+  excerptId: string,
+  noteId: string,
+  text: string
+): Promise<Excerpt> {
+  return sendRpc<Excerpt>({
+    type: 'excerpts:update-note',
+    excerptId,
+    noteId,
+    text,
+  });
+}
+
+export function deleteExcerptNote(
+  excerptId: string,
+  noteId: string
+): Promise<Excerpt> {
+  return sendRpc<Excerpt>({
+    type: 'excerpts:delete-note',
+    excerptId,
+    noteId,
+  });
+}
+
+export function deleteExcerpt(id: string): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'excerpts:delete', id });
+}
+
+export function openExcerptsPage(): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'ui:open-excerpts' });
+}
+
+export function generateFollowUps(
+  conversationId: string,
+  assistantMessageId?: string
+): Promise<{ questions: string[] }> {
+  return sendRpc<{ questions: string[] }>({
+    type: 'followups:generate',
+    conversationId,
+    ...(assistantMessageId ? { assistantMessageId } : {}),
+  });
+}
+
+export function restoreBackup(
+  raw: string,
+  overwrite: boolean
+): Promise<BackupRestoreResult> {
+  return sendRpc<BackupRestoreResult>({
+    type: 'backup:restore',
+    raw,
+    overwrite,
+  });
+}
+
 export function clearAllConversations(): Promise<boolean> {
   return sendRpc<boolean>({ type: 'conversations:clear' });
 }
@@ -109,6 +217,23 @@ export function openOptionsPage(): Promise<boolean> {
 
 export function captureScreenshot(): Promise<{ dataUrl: string }> {
   return sendRpc<{ dataUrl: string }>({ type: 'screenshot:capture' });
+}
+
+export function locatePageText(text: string): Promise<PageLocateResult> {
+  return sendRpc<PageLocateResult>({ type: 'page:locate', text });
+}
+
+export function scrollToPageSection(
+  index: number,
+  text: string,
+  expectedUrl?: string
+): Promise<PageLocateResult> {
+  return sendRpc<PageLocateResult>({
+    type: 'page:scroll-section',
+    index,
+    text,
+    ...(expectedUrl ? { expectedUrl } : {}),
+  });
 }
 
 export function getUiSettings(): Promise<UiSettings> {
