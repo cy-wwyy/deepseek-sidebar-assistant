@@ -1,0 +1,35 @@
+{
+  "name": "deepseek-sidebar-assistant",
+  "version": "1.1.27",
+  "private": true,
+  "type": "module",
+  "description": "开源、无登录的 DeepSeek 浏览器侧边栏助手",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "compile": "tsc --noEmit",
+    "test": "vitest run",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "idb": "8.0.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-markdown": "9.1.0",
+    "remark-gfm": "4.0.1",
+    "zustand": "4.4.7"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.3.10",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@wxt-dev/module-react": "1.2.2",
+    "happy-dom": "^21.0.4",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2",
+    "wxt": "0.21.5"
+  }
+}

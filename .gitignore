@@ -1,0 +1,10 @@
+node_modules
+.output
+output
+.wxt
+.env
+.env.*
+*.pem
+*.crx
+.DS_Store
+coverage
