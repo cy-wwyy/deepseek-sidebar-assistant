@@ -1,16 +1,14 @@
 import type {
-  AppMessage,
   ChatConversation,
   ChatPortMessage,
   ChatPortResponse,
   ConversationSummary,
   PendingSelection,
-  PageContext,
   SettingsSavePatch,
   SettingsStatus,
 } from './types';
 
-export type RpcResponse<T> = { ok: true; data: T } | { ok: false; error: string };
+type RpcResponse<T> = { ok: true; data: T } | { ok: false; error: string };
 
 /** 把浏览器底层错误翻译成用户可操作的中文提示。 */
 export function friendlyRpcError(error: unknown): string {
@@ -30,7 +28,7 @@ export function friendlyRpcError(error: unknown): string {
   return message || '请求失败，请重试';
 }
 
-export async function sendRpc<T>(message: Record<string, unknown>): Promise<T> {
+async function sendRpc<T>(message: Record<string, unknown>): Promise<T> {
   let response: RpcResponse<T> | undefined;
   try {
     response = (await chrome.runtime.sendMessage(message)) as
@@ -90,10 +88,6 @@ export function clearAllConversations(): Promise<boolean> {
   return sendRpc<boolean>({ type: 'conversations:clear' });
 }
 
-export function extractPageContext(tabId: number): Promise<PageContext> {
-  return sendRpc<PageContext>({ type: 'page:extract', tabId });
-}
-
 export function takePendingSelection(): Promise<PendingSelection | null> {
   return sendRpc<PendingSelection | null>({ type: 'pending:take' });
 }
@@ -118,29 +112,6 @@ export function uploadScreenshot(
   return sendRpc<{ fileId: string; mediaType: string }>({
     type: 'image:upload',
     dataUrl,
-  });
-}
-
-export function translateSelection(
-  text: string,
-  context: { before?: string; after?: string; isCodeBlock?: boolean } = {}
-): Promise<{
-  text: string;
-  target: string;
-  codeDirect: boolean;
-  usedContext: boolean;
-}> {
-  return sendRpc<{
-    text: string;
-    target: string;
-    codeDirect: boolean;
-    usedContext: boolean;
-  }>({
-    type: 'selection:translate',
-    text,
-    ...(context.before ? { contextBefore: context.before } : {}),
-    ...(context.after ? { contextAfter: context.after } : {}),
-    ...(context.isCodeBlock ? { selectionInCodeBlock: true } : {}),
   });
 }
 
@@ -189,5 +160,3 @@ export function connectChatPort(
     },
   };
 }
-
-export type { AppMessage };

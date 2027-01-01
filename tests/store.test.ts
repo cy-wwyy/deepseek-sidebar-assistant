@@ -48,7 +48,6 @@ const mocks = vi.hoisted(() => {
     deleteConversation: vi.fn(async (_id: string) => true),
     getAllConversations: vi.fn(async (): Promise<ChatConversation[]> => []),
     clearAllConversations: vi.fn(async () => true),
-    extractPageContext: vi.fn(),
     takePendingSelection: vi.fn(async (): Promise<PendingSelection | null> => null),
     ensureScreenshotPermission: vi.fn(async () => ({ granted: true })),
     captureScreenshot: vi.fn(async () => ({
@@ -80,7 +79,6 @@ vi.mock('../src/core/rpc', () => ({
   deleteConversation: mocks.deleteConversation,
   getAllConversations: mocks.getAllConversations,
   clearAllConversations: mocks.clearAllConversations,
-  extractPageContext: mocks.extractPageContext,
   takePendingSelection: mocks.takePendingSelection,
   ensureScreenshotPermission: mocks.ensureScreenshotPermission,
   captureScreenshot: mocks.captureScreenshot,
@@ -316,8 +314,6 @@ describe('init restore', () => {
       action: 'quote',
       text: '选中的引用',
       page: { title: '页面', url: 'https://example.com' },
-      tabId: 0,
-      windowId: 0,
       createdAt: 1,
     });
 
@@ -337,8 +333,6 @@ describe('init restore', () => {
       action: 'quote',
       text: '选中的引用',
       page: { title: '页面', url: 'https://example.com' },
-      tabId: 0,
-      windowId: 0,
       createdAt: 1,
     });
 

@@ -4,7 +4,6 @@ import {
   extractPageFromDocument,
   searchPageFromDocument,
 } from '../../lib/extractPage';
-import { setPageContextLoader } from '../../ui/store';
 import '../../styles/app.css';
 import '../../styles/content.css';
 
@@ -33,11 +32,6 @@ export default defineContentScript({
         host.style.display = uiHidden ? 'none' : '';
       }
     };
-
-    setPageContextLoader(async () => ({
-      ...extractPageFromDocument(),
-      tabId: 0,
-    }));
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'page:extract') {
@@ -104,10 +98,6 @@ export default defineContentScript({
         if (host) {
           host.style.visibility = '';
         }
-        sendResponse({ ok: true });
-        return false;
-      }
-      if (message?.type === 'page:ping') {
         sendResponse({ ok: true });
         return false;
       }

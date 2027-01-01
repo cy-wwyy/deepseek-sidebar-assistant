@@ -35,7 +35,7 @@ export async function getSettings(): Promise<DeepSeekSettings> {
   return readSettingsRaw();
 }
 
-export function toSettingsStatus(
+function toSettingsStatus(
   settings: DeepSeekSettings,
   ui: UiSettings
 ): SettingsStatus {

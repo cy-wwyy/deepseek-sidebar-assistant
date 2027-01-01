@@ -7,11 +7,7 @@ import { getTextFromBlocks } from '../core/deepseek/request';
 import { downloadText } from '../core/download';
 import { createId } from '../core/id';
 import { conversationsToJson, conversationToMarkdown, safeFilename } from '../core/historyExport';
-import {
-  buildSelectionPrompt,
-  formatPageContextForApi,
-  formatQuoteForApi,
-} from '../core/page';
+import { formatQuoteForApi } from '../core/page';
 import * as rpc from '../core/rpc';
 import { LAST_CONVERSATION_KEY } from '../core/uiSettings';
 import type {
@@ -20,7 +16,6 @@ import type {
   ChatPortResponse,
   ConversationSummary,
   DisplayMode,
-  PageContext,
   PendingSelection,
   QuoteAttachment,
   ScreenshotAttachment,
@@ -31,7 +26,6 @@ import type {
 type ChatClient = ReturnType<typeof rpc.connectChatPort>;
 
 let chatClient: ChatClient | null = null;
-let pageContextLoader: (() => Promise<PageContext>) | null = null;
 
 async function ensureScreenshotPermission(): Promise<boolean> {
   if (typeof chrome !== 'undefined' && chrome.permissions) {
@@ -39,13 +33,6 @@ async function ensureScreenshotPermission(): Promise<boolean> {
   }
   const result = await rpc.ensureScreenshotPermission();
   return result.granted;
-}
-
-/** 浮窗 UI 运行在页面 content script 中，无法使用 chrome.tabs API；由入口注入本地提取器。 */
-export function setPageContextLoader(
-  loader: (() => Promise<PageContext>) | null
-): void {
-  pageContextLoader = loader;
 }
 
 async function readLastConversationId(): Promise<string | null> {
@@ -152,9 +139,6 @@ export type SidebarState = {
   streamConversationId: string | null;
   streamBlockIndex: Record<number, number>;
   toast: string | null;
-  pageContext: PageContext | null;
-  pageIncluded: boolean;
-  pageLoading: boolean;
   screenshot: ScreenshotAttachment | null;
   screenshotLoading: boolean;
   queuedPending: PendingSelection | null;
@@ -187,11 +171,8 @@ export type SidebarState = {
   setTranslateCode: (value: boolean) => Promise<void>;
   setTranslateContext: (value: boolean) => Promise<void>;
   setTranslateContextChars: (value: number) => Promise<void>;
-  togglePageContext: () => Promise<void>;
-  clearPageContext: () => void;
   takePending: () => Promise<void>;
   applyPending: (pending: PendingSelection) => Promise<void>;
-  focusComposer: () => void;
   captureScreenshot: () => Promise<void>;
   removeScreenshot: () => void;
   refreshConversations: () => Promise<void>;
@@ -199,7 +180,6 @@ export type SidebarState = {
   exportAllJson: () => Promise<void>;
   clearAllHistory: () => Promise<void>;
   showToast: (message: string) => void;
-  clearToast: () => void;
 };
 
 export const useSidebarStore = create<SidebarState>((set, get) => {
@@ -244,17 +224,6 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       active: next,
       conversations: upsertSummary(state.conversations, next),
     };
-  };
-
-  const fetchActivePageContext = async (): Promise<PageContext> => {
-    if (pageContextLoader) {
-      return pageContextLoader();
-    }
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) {
-      throw new Error('没有可读取的活动标签页');
-    }
-    return rpc.extractPageContext(tab.id);
   };
 
   const startAssistantReply = async (input: {
@@ -430,9 +399,6 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     streamConversationId: null,
     streamBlockIndex: {},
     toast: null,
-    pageContext: null,
-    pageIncluded: false,
-    pageLoading: false,
     screenshot: null,
     screenshotLoading: false,
     queuedPending: null,
@@ -548,7 +514,6 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
             meta: {
               ...m.meta,
               stopReason: event.stopReason,
-              // usage 暂不持久化到消息，但触发一次更新以便调试时可见
             },
           }))
         );
@@ -571,12 +536,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
               ...m,
               content,
               status,
-              error:
-                event.type === 'error'
-                  ? event.message
-                  : event.type === 'aborted'
-                    ? undefined
-                    : undefined,
+              error: event.type === 'error' ? event.message : undefined,
             };
           })
         );
@@ -832,23 +792,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       const quote = state.quote ?? undefined;
       if (!text && !state.screenshot && !quote) return;
       const displayText = text || (quote ? '解读以下内容：' : '请描述这张图片');
-      let apiContent = text;
-      if (quote) {
-        apiContent = formatQuoteForApi(text, quote);
-      } else if (state.pageIncluded) {
-        try {
-          const page = await fetchActivePageContext();
-          set({ pageContext: page });
-          apiContent = formatPageContextForApi(page, displayText);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : '读取当前页面失败';
-          if (message.includes('授权')) {
-            openSettingsPage();
-          }
-          get().showToast(message);
-          return;
-        }
-      }
+      const apiContent = quote ? formatQuoteForApi(text, quote) : text;
       await beginSend({
         displayText,
         apiContent: apiContent || displayText,
@@ -981,31 +925,6 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       }
     },
 
-    togglePageContext: async () => {
-      const state = get();
-      if (state.pageIncluded) {
-        set({ pageIncluded: false });
-        return;
-      }
-      if (state.pageLoading) return;
-      set({ pageLoading: true });
-      try {
-        const page = await fetchActivePageContext();
-        set({ pageContext: page, pageIncluded: true });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '读取当前页面失败';
-        if (message.includes('授权')) {
-          openSettingsPage();
-        }
-        get().showToast(message);
-      } finally {
-        set({ pageLoading: false });
-      }
-    },
-
-    clearPageContext: () =>
-      set({ pageContext: null, pageIncluded: false, pageLoading: false }),
-
     takePending: async () => {
       try {
         const pending = await rpc.takePendingSelection();
@@ -1029,48 +948,22 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       const text = pending.text.trim();
       if (!text) return;
 
-      if (pending.action === 'quote') {
+      // 兼容旧版本遗留在 session storage 中的未知/翻译动作，直接忽略。
+      const action: string = pending.action;
+      if (action === 'quote') {
         set({
           quote: { text, page: pending.page },
           focusTick: get().focusTick + 1,
         });
         return;
       }
+      if (action !== 'explain') return;
 
       const state = get();
-      if (pending.action === 'explain') {
-        const quote: QuoteAttachment = { text, page: pending.page };
-        if (!state.settings?.configured) {
-          set({
-            quote,
-            focusTick: state.focusTick + 1,
-          });
-          openSettingsPage();
-          get().showToast('请先配置 DeepSeek API Key');
-          return;
-        }
-        await beginSend({
-          displayText: '解读以下内容：',
-          apiContent: formatQuoteForApi('', quote),
-          titleText: text,
-          newConversation: true,
-          quote,
-          // 划词解读不应清空用户输入框里已有的草稿、引用或截图。
-          clearComposer: false,
-        });
-        return;
-      }
-
-      // 兼容旧版本排队下来的划词翻译请求；新翻译已改为页面内流式卡片。
-      const prompt = buildSelectionPrompt(
-        pending.action,
-        text,
-        pending.page,
-        state.settings?.translateTarget ?? '简体中文'
-      );
+      const quote: QuoteAttachment = { text, page: pending.page };
       if (!state.settings?.configured) {
         set({
-          draft: prompt.displayText,
+          quote,
           focusTick: state.focusTick + 1,
         });
         openSettingsPage();
@@ -1078,14 +971,15 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         return;
       }
       await beginSend({
-        displayText: prompt.displayText,
-        apiContent: prompt.apiContent,
+        displayText: '解读以下内容：',
+        apiContent: formatQuoteForApi('', quote),
         titleText: text,
         newConversation: true,
+        quote,
+        // 划词解读不应清空用户输入框里已有的草稿、引用或截图。
+        clearComposer: false,
       });
     },
-
-    focusComposer: () => set((state) => ({ focusTick: state.focusTick + 1 })),
 
     captureScreenshot: async () => {
       const state = get();
@@ -1201,7 +1095,5 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         }
       }, 2800);
     },
-
-    clearToast: () => set({ toast: null }),
   };
 });

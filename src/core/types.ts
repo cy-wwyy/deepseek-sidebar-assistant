@@ -311,15 +311,16 @@ export type PageContext = {
 
 export type SelectionAction = 'explain' | 'translate' | 'quote';
 
+/** 通过 background 排队交给侧边栏处理的动作（翻译已改为页面内流式卡片）。 */
+export type PendingSelectionAction = 'explain' | 'quote';
+
 export type PendingSelection = {
   id: string;
-  action: SelectionAction;
+  action: PendingSelectionAction;
   text: string;
   page: {
     title: string;
     url: string;
   };
-  tabId: number;
-  windowId: number;
   createdAt: number;
 };

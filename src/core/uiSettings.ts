@@ -24,7 +24,7 @@ export type UiSettings = {
   translateContextChars: number;
 };
 
-export const DEFAULT_UI_SETTINGS: UiSettings = {
+const DEFAULT_UI_SETTINGS: UiSettings = {
   displayMode: 'sidepanel',
   selectionToolbar: true,
   floatingIcon: true,

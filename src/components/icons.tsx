@@ -63,15 +63,6 @@ export function IconStop(props: IconProps) {
   );
 }
 
-export function IconThink(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M9 18h6M10 21h4" />
-      <path d="M8.4 14.5a5.5 5.5 0 1 1 7.2 0c-.8.7-.9 1.4-.9 2.5H9.3c0-1.1-.1-1.8-.9-2.5Z" />
-    </Icon>
-  );
-}
-
 export function IconGlobe(props: IconProps) {
   return (
     <Icon {...props}>
@@ -154,15 +145,6 @@ export function IconWarning(props: IconProps) {
     <Icon {...props}>
       <path d="M12 4 3 20h18L12 4Z" />
       <path d="M12 9v5M12 17.2v.2" />
-    </Icon>
-  );
-}
-
-export function IconExternal(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M14 4h6v6M20 4l-9 9" />
-      <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
     </Icon>
   );
 }

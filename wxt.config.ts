@@ -27,7 +27,6 @@ export default defineConfig({
   manifest: {
     name: 'DeepSeek 侧边栏助手',
     description: '开源、无登录的 DeepSeek 侧边栏助手：使用自己的 API Key，对话、整理与理解当前页面。',
-    version: '1.1.27',
     permissions: [
       'sidePanel',
       'storage',

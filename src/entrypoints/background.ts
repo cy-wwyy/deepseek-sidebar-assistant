@@ -1,5 +1,6 @@
 import {
   DeepSeekRequestError,
+  parseApiErrorMessage,
   streamDeepSeekResponse,
   verifyApiKey,
 } from '../core/deepseek/client';
@@ -18,6 +19,7 @@ import {
   formatPageSearchToolResult,
   formatPageToolResult,
   MAX_PAGE_CHARS,
+  MAX_PAGE_SEARCH_RESULTS,
   type PageSearchOptions,
   type PageSearchToolResult,
   type PageSliceOptions,
@@ -34,7 +36,6 @@ import {
   updateConversation,
 } from '../core/db';
 import {
-  SETTINGS_KEY,
   clearApiKey,
   getSettings,
   getSettingsStatus,
@@ -57,8 +58,8 @@ import type {
   LocalToolUseBlock,
   PageContext,
   PendingSelection,
+  PendingSelectionAction,
   ReplyBlock,
-  SelectionAction,
   SettingsSavePatch,
   TranslatePortEvent,
   TranslatePortMessage,
@@ -312,10 +313,8 @@ async function uploadScreenshot(
     const text = await response.text().catch(() => '');
     let message = text || response.statusText || '上传截图失败';
     try {
-      const body = JSON.parse(text) as { error?: { message?: unknown } };
-      if (typeof body.error?.message === 'string') {
-        message = body.error.message;
-      }
+      const body: unknown = JSON.parse(text);
+      message = parseApiErrorMessage(body) ?? message;
     } catch {
       // 非 JSON 错误体
     }
@@ -500,13 +499,6 @@ async function handleRpc(
     case 'conversations:clear':
       await clearConversations();
       return true;
-    case 'page:extract': {
-      const tabId = Number(message.tabId);
-      if (!Number.isInteger(tabId) || tabId <= 0) {
-        throw new Error('没有可读取的活动标签页');
-      }
-      return extractPageFromTab(tabId);
-    }
     case 'pending:take': {
       const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
       const pending = stored[PENDING_SELECTION_KEY] as PendingSelection | undefined;
@@ -526,16 +518,6 @@ async function handleRpc(
         throw new Error('缺少截图数据');
       }
       return uploadScreenshot(message.dataUrl);
-    }
-    case 'selection:translate': {
-      if (typeof message.text !== 'string' || !message.text.trim()) {
-        throw new Error('缺少要翻译的文字');
-      }
-      return translateSelection(message.text, {
-        before: message.contextBefore,
-        after: message.contextAfter,
-        isCodeBlock: message.selectionInCodeBlock === true,
-      });
     }
     default:
       throw new Error(`未知请求：${String(message.type)}`);
@@ -609,7 +591,7 @@ function getPageSearchOptions(input: unknown): PageSearchOptions {
         : undefined;
   const maxResults =
     rawMax !== undefined && Number.isFinite(rawMax)
-      ? Math.min(10, Math.max(1, Math.round(rawMax)))
+      ? Math.min(MAX_PAGE_SEARCH_RESULTS, Math.max(1, Math.round(rawMax)))
       : undefined;
   return { query, ...(maxResults !== undefined ? { maxResults } : {}) };
 }
@@ -763,19 +745,6 @@ async function handleChatStart(
           continue;
         }
 
-        // 错误或中止立即结束整个请求。
-        if (event.type === 'error') {
-          await finalize('error', event.message);
-          send(event);
-          return;
-        }
-        if (event.type === 'aborted') {
-          await finalize('stopped');
-          send(event);
-          return;
-        }
-        send(event);
-        return;
       }
 
       const toolEntries = roundBlocks
@@ -1003,12 +972,6 @@ export default defineBackground(() => {
   });
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
-    if (changes[SETTINGS_KEY] || changes[UI_SETTINGS_KEY]) {
-      // 通知侧边栏/浮窗刷新公开的设置状态；只广播通知，不携带密钥内容。
-      void chrome.runtime
-        .sendMessage({ type: 'settings:changed' })
-        .catch(() => undefined);
-    }
     if (!changes[UI_SETTINGS_KEY]) return;
     const next = changes[UI_SETTINGS_KEY].newValue as
       | { displayMode?: DisplayMode }
@@ -1075,16 +1038,8 @@ export default defineBackground(() => {
           return false;
         }
         const rawAction = typeof message.action === 'string' ? message.action : '';
-        // 兼容旧页面缓存下来的“追问”，统一按“引用”处理。
-        const action: SelectionAction | null =
-          rawAction === 'explain' ||
-          rawAction === 'translate' ||
-          rawAction === 'quote' ||
-          rawAction === 'followup'
-            ? rawAction === 'followup'
-              ? 'quote'
-              : rawAction
-            : null;
+        const action: PendingSelectionAction | null =
+          rawAction === 'explain' || rawAction === 'quote' ? rawAction : null;
         if (!action) {
           sendResponse({ ok: false, error: '未知的划词动作' });
           return false;
@@ -1106,8 +1061,6 @@ export default defineBackground(() => {
             title: typeof page.title === 'string' ? page.title : tab.title ?? '',
             url: typeof page.url === 'string' ? page.url : tab.url ?? '',
           },
-          tabId,
-          windowId,
           createdAt: Date.now(),
         };
         void chrome.storage.session

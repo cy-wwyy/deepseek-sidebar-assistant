@@ -1,4 +1,4 @@
-export type SerialQueue = {
+type SerialQueue = {
   /** 按调用顺序串行执行操作；某个操作失败不会阻塞后续操作。 */
   enqueue: <T>(operation: () => Promise<T>) => Promise<T>;
   /** 等待当前队列中的所有操作完成。 */

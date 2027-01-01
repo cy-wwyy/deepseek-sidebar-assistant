@@ -1,4 +1,10 @@
 import {
+  DEFAULT_PAGE_SEARCH_RESULTS,
+  MAX_PAGE_CHARS,
+  MAX_PAGE_SEARCH_QUERY_CHARS,
+  MAX_PAGE_SEARCH_RESULTS,
+} from '../page';
+import {
   DEEPSEEK_MODEL,
   SYSTEM_PROMPT,
   type AppMessage,
@@ -59,8 +65,7 @@ export const PAGE_TOOL_NAME = 'get_current_page_content';
 /** 本地页面读取工具：由扩展执行，不是 DeepSeek 的服务端工具。 */
 export const READ_CURRENT_PAGE_TOOL = {
   name: PAGE_TOOL_NAME,
-  description:
-    '读取用户当前浏览器标签页的网页正文（仅支持普通 http/https 页面）。默认从页面开头读取最多 40000 字符；如果结果提示还有后续内容，请使用返回的 offset 继续调用，直到读完所需部分。当用户的问题涉及当前网页、本页、这篇文章或页面上的内容，而你需要页面内容才能回答时调用。不要用它读取无关页面，也不要在用户问题时序于普通聊天时调用。',
+  description: `读取用户当前浏览器标签页的网页正文（仅支持普通 http/https 页面）。默认从页面开头读取最多 ${MAX_PAGE_CHARS} 字符；如果结果提示还有后续内容，请使用返回的 offset 继续调用，直到读完所需部分。当用户的问题涉及当前网页、本页、这篇文章或页面上的内容，而你需要页面内容才能回答时调用。不要用它读取无关页面，也不要在用户问题时序于普通聊天时调用。`,
   input_schema: {
     type: 'object',
     properties: {
@@ -72,8 +77,8 @@ export const READ_CURRENT_PAGE_TOOL = {
       limit: {
         type: 'integer',
         minimum: 1,
-        maximum: 40000,
-        description: '本次读取的字符数，默认 40000，最大 40000。',
+        maximum: MAX_PAGE_CHARS,
+        description: `本次读取的字符数，默认 ${MAX_PAGE_CHARS}，最大 ${MAX_PAGE_CHARS}。`,
       },
     },
     additionalProperties: false,
@@ -92,14 +97,14 @@ export const PAGE_SEARCH_TOOL = {
     properties: {
       query: {
         type: 'string',
-        maxLength: 500,
+        maxLength: MAX_PAGE_SEARCH_QUERY_CHARS,
         description: '搜索关键词；多个词用空格分隔，支持用双引号括起短语。',
       },
       max_results: {
         type: 'integer',
         minimum: 1,
-        maximum: 10,
-        description: '返回的匹配段落数，默认 5，最多 10。',
+        maximum: MAX_PAGE_SEARCH_RESULTS,
+        description: `返回的匹配段落数，默认 ${DEFAULT_PAGE_SEARCH_RESULTS}，最多 ${MAX_PAGE_SEARCH_RESULTS}。`,
       },
     },
     required: ['query'],

@@ -33,7 +33,6 @@ export function SidebarApp({
   const settings = useSidebarStore((state) => state.settings);
   const refreshSettings = useSidebarStore((state) => state.refreshSettings);
   const showToast = useSidebarStore((state) => state.showToast);
-  const clearPageContext = useSidebarStore((state) => state.clearPageContext);
   const takePending = useSidebarStore((state) => state.takePending);
   const [siderOpen, setSiderOpen] = useState(false);
   const setupOpened = useRef(false);
@@ -42,16 +41,6 @@ export function SidebarApp({
     // 只有原生侧边栏消费 background 暂存的待处理划词；浮窗使用本地 pending。
     void init({ consumePending: surface === 'sidepanel' });
   }, [init, surface]);
-
-  useEffect(() => {
-    const onMessage = (message: { type?: string }) => {
-      if (message?.type === 'settings:changed') {
-        void refreshSettings();
-      }
-    };
-    chrome.runtime.onMessage.addListener(onMessage);
-    return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [refreshSettings]);
 
   useEffect(() => {
     const onStorageChanged = (
@@ -89,27 +78,6 @@ export function SidebarApp({
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [takePending, surface]);
-
-  useEffect(() => {
-    if (surface !== 'sidepanel') return;
-    if (!chrome.tabs?.onActivated || !chrome.tabs?.onUpdated) return;
-    const onActivated = () => clearPageContext();
-    const onUpdated = (
-      _tabId: number,
-      changeInfo: chrome.tabs.OnUpdatedInfo,
-      tab: chrome.tabs.Tab
-    ) => {
-      if (tab.active && (changeInfo.status === 'complete' || changeInfo.url)) {
-        clearPageContext();
-      }
-    };
-    chrome.tabs.onActivated.addListener(onActivated);
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    return () => {
-      chrome.tabs.onActivated.removeListener(onActivated);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-    };
-  }, [clearPageContext, surface]);
 
   if (!ready) {
     return (

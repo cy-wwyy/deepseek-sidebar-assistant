@@ -33,7 +33,8 @@ export class DeepSeekRequestError extends Error {
   }
 }
 
-function errorMessage(body: unknown): string | null {
+/** 从 DeepSeek 风格的错误 JSON 中提取 `error.message`。 */
+export function parseApiErrorMessage(body: unknown): string | null {
   if (
     typeof body === 'object' &&
     body !== null &&
@@ -50,7 +51,7 @@ async function readError(response: Response): Promise<DeepSeekRequestError> {
   let message = text || response.statusText || '请求失败';
   try {
     const body: unknown = JSON.parse(text);
-    message = errorMessage(body) ?? message;
+    message = parseApiErrorMessage(body) ?? message;
   } catch {
     // 非 JSON 错误体，直接使用文本
   }
@@ -160,7 +161,7 @@ export async function* streamDeepSeekResponse(
       continue;
     }
 
-    const streamError = errorMessage(payload);
+    const streamError = parseApiErrorMessage(payload);
     if (streamError) {
       throw new DeepSeekRequestError(streamError, 'stream');
     }

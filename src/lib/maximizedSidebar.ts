@@ -1,6 +1,6 @@
-export const DEFAULT_MAXIMIZED_WIDTH = 360;
-export const MIN_MAXIMIZED_WIDTH = 320;
-export const MAX_MAXIMIZED_WIDTH = 560;
+const DEFAULT_MAXIMIZED_WIDTH = 360;
+const MIN_MAXIMIZED_WIDTH = 320;
+const MAX_MAXIMIZED_WIDTH = 560;
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;

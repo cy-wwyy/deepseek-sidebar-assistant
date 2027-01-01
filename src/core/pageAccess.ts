@@ -5,7 +5,7 @@ export const ALL_URLS_ORIGIN = '<all_urls>';
 export const CONTENT_SCRIPT_ID = 'deepseek-page-assistant';
 export const CONTENT_SCRIPT_FILE = 'content-scripts/content.js';
 
-export type PageContentScript = {
+type PageContentScript = {
   id: string;
   matches: string[];
   js: string[];
@@ -13,7 +13,7 @@ export type PageContentScript = {
   persistAcrossSessions: boolean;
 };
 
-export type PageAccessSyncResult = {
+type PageAccessSyncResult = {
   granted: boolean;
   registered: boolean;
   eligibleTabs: number;
@@ -30,7 +30,7 @@ export type PageAccessDeps = {
   executeScript: (tabId: number, files: string[]) => Promise<void>;
 };
 
-export type PageAccessNotifyDeps = {
+type PageAccessNotifyDeps = {
   queryTabs: () => Promise<Array<{ id?: number; url?: string }>>;
   sendMessage: (tabId: number, message: unknown) => Promise<unknown>;
 };
@@ -140,7 +140,7 @@ export async function syncPageContentScriptWith(
   return { granted: true, registered, eligibleTabs, injectedTabs };
 }
 
-export function getChromePageAccessDeps(): PageAccessDeps {
+function getChromePageAccessDeps(): PageAccessDeps {
   return {
     contains: (origins) => chrome.permissions.contains({ origins }),
     getRegistered: (ids) =>

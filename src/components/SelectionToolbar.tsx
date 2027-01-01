@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as rpc from '../core/rpc';
-import type { SelectionAction, TranslatePortResponse } from '../core/types';
+import type {
+  PendingSelectionAction,
+  SelectionAction,
+  TranslatePortResponse,
+} from '../core/types';
 import { DEFAULT_TRANSLATE_CONTEXT_CHARS } from '../core/uiSettings';
 import { extractSelectionContext } from '../lib/selectionContext';
 import {
@@ -49,7 +53,7 @@ type TranslationState = TranslationBase &
     | { status: 'error'; message: string }
   );
 
-export type SelectionTranslateOptions = {
+type SelectionTranslateOptions = {
   codeDirect: boolean;
   useContext: boolean;
   contextChars: number;
@@ -116,8 +120,8 @@ export function SelectionToolbar({
   translateOptions = DEFAULT_TRANSLATE_OPTIONS,
 }: {
   enabled?: boolean;
-  onAction?: (
-    action: Exclude<SelectionAction, 'copy'>,
+  onAction: (
+    action: PendingSelectionAction,
     text: string,
     page: { title: string; url: string }
   ) => void;
@@ -395,20 +399,8 @@ export function SelectionToolbar({
     if (action === 'copy') {
       copyText(text);
     } else {
-      const page = { title: document.title, url: location.href };
-      if (onAction) {
-        // 划词翻译已改为页面内显示，其余动作仍交给外层（侧边栏或浮窗）处理。
-        onAction(action, text, page);
-      } else {
-        void chrome.runtime
-          .sendMessage({
-            type: 'selection:action',
-            action,
-            text,
-            page,
-          })
-          .catch(() => undefined);
-      }
+      // 划词翻译已改为页面内显示，其余动作交给外层（侧边栏或浮窗）处理。
+      onAction(action, text, { title: document.title, url: location.href });
     }
     window.getSelection()?.removeAllRanges();
   };

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createId } from '../core/id';
 import { getUiSettings, UI_SETTINGS_KEY, type UiSettings } from '../core/uiSettings';
-import type { PendingSelection, SelectionAction } from '../core/types';
+import type { PendingSelection, PendingSelectionAction } from '../core/types';
 import { FloatingIcon } from './FloatingIcon';
 import { FloatingWindow } from './FloatingWindow';
 import { SelectionToolbar } from './SelectionToolbar';
@@ -59,7 +59,7 @@ export function ContentOverlay() {
   }, []);
 
   const handleSelectionAction = (
-    action: Exclude<SelectionAction, 'copy'>,
+    action: PendingSelectionAction,
     text: string,
     page: { title: string; url: string }
   ) => {
@@ -74,8 +74,6 @@ export function ContentOverlay() {
       action,
       text,
       page,
-      tabId: 0,
-      windowId: 0,
       createdAt: Date.now(),
     });
     setWindowOpen(true);
