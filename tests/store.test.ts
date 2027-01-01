@@ -6,6 +6,7 @@ import type {
   ConversationSearchResult,
   ConversationSummary,
   Excerpt,
+  KnowledgeCard,
   PendingSelection,
   SettingsStatus,
 } from '../src/core/types';
@@ -68,8 +69,25 @@ const mocks = vi.hoisted(() => {
       excerptsOverwritten: 0,
       excerptsSkippedExisting: 0,
       invalidExcerpts: 0,
+      cardsImported: 0,
+      cardsOverwritten: 0,
+      cardsSkippedExisting: 0,
+      invalidCards: 0,
     })),
     listExcerpts: vi.fn(async (): Promise<Excerpt[]> => []),
+    listCards: vi.fn(async (): Promise<KnowledgeCard[]> => []),
+    generateCard: vi.fn(async (): Promise<KnowledgeCard> => ({
+      id: 'card-1',
+      title: '示例卡片',
+      summary: '摘要',
+      points: ['要点'],
+      question: '问题？',
+      answer: '答案',
+      source: { kind: 'conversation', text: '回答', conversationId: 'c', messageId: 'a1' },
+      createdAt: 1,
+      updatedAt: 1,
+      review: { stage: 0, dueAt: 1, reviewCount: 0, rememberedCount: 0 },
+    })),
     generateFollowUps: vi.fn(
       async (
         _conversationId: string,
@@ -117,6 +135,8 @@ vi.mock('../src/core/rpc', () => ({
   getAllConversations: mocks.getAllConversations,
   clearAllConversations: mocks.clearAllConversations,
   listExcerpts: mocks.listExcerpts,
+  listCards: mocks.listCards,
+  generateCard: mocks.generateCard,
   restoreBackup: mocks.restoreBackup,
   generateFollowUps: mocks.generateFollowUps,
   takePendingSelection: mocks.takePendingSelection,
@@ -171,8 +191,13 @@ beforeEach(() => {
     excerptsOverwritten: 0,
     excerptsSkippedExisting: 0,
     invalidExcerpts: 0,
+    cardsImported: 0,
+    cardsOverwritten: 0,
+    cardsSkippedExisting: 0,
+    invalidCards: 0,
   });
   mocks.listExcerpts.mockResolvedValue([]);
+  mocks.listCards.mockResolvedValue([]);
   mocks.generateFollowUps.mockResolvedValue({ questions: [] });
   mocks.saveConversation.mockResolvedValue(true);
   mocks.patchConversation.mockResolvedValue(true);
@@ -865,6 +890,10 @@ describe('backup and DSH export', () => {
       excerptsOverwritten: 0,
       excerptsSkippedExisting: 1,
       invalidExcerpts: 2,
+      cardsImported: 1,
+      cardsOverwritten: 0,
+      cardsSkippedExisting: 0,
+      invalidCards: 0,
     });
     mocks.listConversations.mockResolvedValue([summary]);
     mocks.getConversation.mockResolvedValue(refreshed);
@@ -880,7 +909,7 @@ describe('backup and DSH export', () => {
     expect(mocks.restoreBackup).toHaveBeenCalledWith('{"backup":true}', true);
     expect(result.ok).toBe(true);
     expect(result.message).toBe(
-      '已恢复 2 个对话、3 条摘录（覆盖 1 个），跳过本机已有 1 个，忽略无效 1 个，跳过已有 1 条摘录，忽略无效 2 条摘录，设置已恢复（API Key 未改动）'
+      '已恢复 2 个对话、3 条摘录、1 张知识卡片（覆盖 1 个），跳过本机已有 1 个，忽略无效 1 个，跳过已有 1 条摘录，忽略无效 2 条摘录，设置已恢复（API Key 未改动）'
     );
     const state = useSidebarStore.getState();
     expect(state.conversations).toEqual([summary]);
@@ -1485,6 +1514,40 @@ describe('regenerate, edit, and rollback messages', () => {
     const ok = await useSidebarStore.getState().rollbackToMessage('u1');
     expect(ok).toBe(true);
     expect(mocks.patchConversation).not.toHaveBeenCalled();
+  });
+
+  it('generates a knowledge card from an assistant message', async () => {
+    const active: ChatConversation = {
+      id: 'chat-card',
+      title: '卡片测试',
+      createdAt: 1,
+      updatedAt: 2,
+      messages: [
+        { id: 'u1', role: 'user', content: '问题', blocks: [], createdAt: 1 },
+        assistantMessage('a1', {
+          content: '回答内容',
+          blocks: [{ type: 'text', text: '回答内容' }],
+          status: 'done',
+        }),
+      ],
+    };
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      activeId: 'chat-card',
+      active,
+    });
+
+    const card = await useSidebarStore
+      .getState()
+      .generateKnowledgeCardFromMessage('a1');
+
+    expect(mocks.generateCard).toHaveBeenCalledWith({
+      kind: 'conversation',
+      conversationId: 'chat-card',
+      messageId: 'a1',
+    });
+    expect(card?.title).toBe('示例卡片');
+    expect(useSidebarStore.getState().toast).toContain('示例卡片');
   });
 
   it('blocks regenerate and edit while streaming', async () => {

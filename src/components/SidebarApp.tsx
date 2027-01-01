@@ -8,6 +8,7 @@ import { Composer } from './Composer';
 import { FollowUpSuggestions } from './FollowUpSuggestions';
 import {
   IconBookmark,
+  IconCards,
   IconChevronDown,
   IconChevronUp,
   IconClose,
@@ -189,6 +190,17 @@ export function SidebarApp({
             }}
           >
             <IconBookmark size={14} />
+          </button>
+          <button
+            type="button"
+            className="ds-icon-button"
+            title="知识卡片"
+            aria-label="知识卡片"
+            onClick={() => {
+              void rpc.openCardsPage().catch(() => undefined);
+            }}
+          >
+            <IconCards size={14} />
           </button>
           <button
             type="button"

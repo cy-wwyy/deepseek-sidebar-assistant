@@ -1,5 +1,6 @@
 import { openDB, type DBSchema } from 'idb';
 import { planConversationImport } from './backup';
+import { applyCardReview, planCardImport, sortCards } from './cards';
 import {
   sortConversationSummaries,
   toConversationSummary,
@@ -15,6 +16,7 @@ import type {
   ConversationSummary,
   Excerpt,
   ExcerptAddResult,
+  KnowledgeCard,
 } from './types';
 
 interface SidebarDatabase extends DBSchema {
@@ -28,9 +30,13 @@ interface SidebarDatabase extends DBSchema {
     value: Excerpt;
     indexes: { 'by-page': string };
   };
+  cards: {
+    key: string;
+    value: KnowledgeCard;
+  };
 }
 
-const database = openDB<SidebarDatabase>('deepseek-sidebar-db', 2, {
+const database = openDB<SidebarDatabase>('deepseek-sidebar-db', 3, {
   upgrade(db, oldVersion) {
     if (oldVersion < 1) {
       const store = db.createObjectStore('conversations', { keyPath: 'id' });
@@ -39,6 +45,9 @@ const database = openDB<SidebarDatabase>('deepseek-sidebar-db', 2, {
     if (oldVersion < 2) {
       const excerpts = db.createObjectStore('excerpts', { keyPath: 'id' });
       excerpts.createIndex('by-page', 'pageKey');
+    }
+    if (oldVersion < 3) {
+      db.createObjectStore('cards', { keyPath: 'id' });
     }
   },
 });
@@ -281,6 +290,83 @@ export function importExcerpts(
       } else {
         await db.put('excerpts', operation.excerpt);
       }
+    }
+    return {
+      imported: plan.imported,
+      overwritten: plan.overwritten,
+      skippedExisting: plan.skippedExisting,
+    };
+  });
+}
+
+
+export async function listCards(): Promise<KnowledgeCard[]> {
+  await waitForWrites();
+  const db = await database;
+  const all = await db.getAll('cards');
+  return sortCards(all, 'updated');
+}
+
+export function addCard(card: KnowledgeCard): Promise<void> {
+  return enqueue(async () => {
+    const db = await database;
+    await db.put('cards', card);
+  });
+}
+
+export function updateCard(
+  id: string,
+  updater: (card: KnowledgeCard) => KnowledgeCard
+): Promise<KnowledgeCard | null> {
+  return enqueue(async () => {
+    const db = await database;
+    const current = await db.get('cards', id);
+    if (!current) return null;
+    const next = updater(current);
+    await db.put('cards', next);
+    return next;
+  });
+}
+
+export function reviewCard(
+  id: string,
+  remembered: boolean,
+  now: number
+): Promise<KnowledgeCard | null> {
+  return enqueue(async () => {
+    const db = await database;
+    const current = await db.get('cards', id);
+    if (!current) return null;
+    const next = applyCardReview(current, remembered, now);
+    await db.put('cards', next);
+    return next;
+  });
+}
+
+export function deleteCard(id: string): Promise<boolean> {
+  return enqueue(async () => {
+    const db = await database;
+    const current = await db.get('cards', id);
+    if (!current) return false;
+    await db.delete('cards', id);
+    return true;
+  });
+}
+
+export function importCards(
+  cards: KnowledgeCard[],
+  overwrite: boolean
+): Promise<{
+  imported: number;
+  overwritten: number;
+  skippedExisting: number;
+}> {
+  return enqueue(async () => {
+    const db = await database;
+    const existing = await db.getAll('cards');
+    const plan = planCardImport(existing, cards, overwrite);
+    for (const operation of plan.operations) {
+      await db.put('cards', operation.card);
     }
     return {
       imported: plan.imported,

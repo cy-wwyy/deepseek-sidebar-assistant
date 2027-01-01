@@ -221,3 +221,13 @@ export function IconEdit(props: IconProps) {
     </Icon>
   );
 }
+
+export function IconCards(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="4" y="6" width="13" height="15" rx="2" />
+      <path d="M8 3h10a2 2 0 0 1 2 2v11" />
+      <path d="M7.5 11h6M7.5 14.5h4.5" />
+    </Icon>
+  );
+}

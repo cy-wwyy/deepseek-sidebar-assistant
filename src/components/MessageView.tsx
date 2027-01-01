@@ -737,14 +737,17 @@ function AssistantActions({
   canRollback = false,
   onRegenerate,
   onRollback,
+  onCreateCard,
 }: {
   message: AppMessage;
   canRegenerate?: boolean;
   canRollback?: boolean;
   onRegenerate?: () => void;
   onRollback?: () => void;
+  onCreateCard?: () => Promise<boolean>;
 }) {
   const [copied, setCopied] = useState(false);
+  const [cardBusy, setCardBusy] = useState(false);
   const text = message.content;
 
   useEffect(() => {
@@ -755,6 +758,7 @@ function AssistantActions({
 
   const showRegenerate = Boolean(canRegenerate && onRegenerate);
   const showRollback = Boolean(canRollback && onRollback);
+  const showCreateCard = Boolean(text && onCreateCard);
   if (!text && !showRegenerate && !showRollback) return null;
   return (
     <div className="ds-message-actions">
@@ -771,6 +775,21 @@ function AssistantActions({
         >
           {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
           <span>{copied ? '已复制' : '复制'}</span>
+        </button>
+      ) : null}
+      {showCreateCard && onCreateCard ? (
+        <button
+          type="button"
+          className="ds-icon-button ds-message-text-action"
+          title="从这条回复提炼知识卡片"
+          disabled={cardBusy}
+          onClick={() => {
+            if (cardBusy) return;
+            setCardBusy(true);
+            void onCreateCard().finally(() => setCardBusy(false));
+          }}
+        >
+          {cardBusy ? '生成中…' : '生成卡片'}
         </button>
       ) : null}
       {showRegenerate ? (
@@ -863,6 +882,7 @@ export function MessageView({
   onEditMessage,
   onRegenerate,
   onRollback,
+  onCreateCard,
 }: {
   message: AppMessage;
   streaming: boolean;
@@ -873,6 +893,7 @@ export function MessageView({
   onEditMessage?: (content: string) => Promise<boolean>;
   onRegenerate?: () => void;
   onRollback?: () => void;
+  onCreateCard?: () => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
@@ -1096,7 +1117,8 @@ export function MessageView({
         (message.meta?.toolRounds ?? 0) > 0 ||
         (message.meta?.toolCalls ?? 0) > 0 ||
         Boolean(canRegenerate && onRegenerate) ||
-        Boolean(canRollback && onRollback)) ? (
+        Boolean(canRollback && onRollback) ||
+        Boolean(onCreateCard)) ? (
         <div className="ds-message-footer">
           <AssistantStats message={message} />
           <AssistantActions
@@ -1105,6 +1127,7 @@ export function MessageView({
             canRollback={canRollback}
             onRegenerate={onRegenerate}
             onRollback={onRollback}
+            onCreateCard={onCreateCard}
           />
         </div>
       ) : null}

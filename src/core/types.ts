@@ -568,6 +568,51 @@ export type FloatingUiState = {
   maximizedWidth?: number;
 };
 
+/** 知识卡片来源页面（仅普通 http/https 页面）。 */
+export type KnowledgeCardPage = {
+  title: string;
+  url: string;
+};
+
+export type KnowledgeCardSource = {
+  kind: 'selection' | 'conversation';
+  /** 用于回看与来源核对的原始片段（截断后保存）。 */
+  text: string;
+  page?: KnowledgeCardPage;
+  pageKey?: string;
+  conversationId?: string;
+  conversationTitle?: string;
+  messageId?: string;
+};
+
+export type KnowledgeCardReview = {
+  /** 间隔复习阶段：0 为待学习，1..5 对应递增间隔。 */
+  stage: number;
+  dueAt: number;
+  reviewCount: number;
+  rememberedCount: number;
+  lastReviewedAt?: number;
+};
+
+/** 由选中文本或助手回复提炼出的知识卡片，用于回看检索与自测复习。 */
+export type KnowledgeCard = {
+  id: string;
+  title: string;
+  summary: string;
+  points: string[];
+  question: string;
+  answer: string;
+  source: KnowledgeCardSource;
+  createdAt: number;
+  updatedAt: number;
+  review: KnowledgeCardReview;
+};
+
+export type KnowledgeCardFields = Pick<
+  KnowledgeCard,
+  'title' | 'summary' | 'points' | 'question' | 'answer'
+>;
+
 /** 按消息 ID 增量更新会话，避免多窗口整会话覆盖。 */
 export type ConversationPatch = {
   upsert?: AppMessage[];

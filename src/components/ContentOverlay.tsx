@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { MAX_CARD_SOURCE_CHARS } from '../core/cards';
 import { MAX_EXCERPT_NOTE_CHARS } from '../core/excerpts';
 import { createId } from '../core/id';
 import { MAX_SELECTION_TEXT_CHARS } from '../core/page';
@@ -6,12 +7,13 @@ import * as rpc from '../core/rpc';
 import type { UiSettings } from '../core/uiSettings';
 import type {
   ExcerptAddResult,
+  KnowledgeCard,
   PendingSelection,
   PendingSelectionAction,
 } from '../core/types';
 import { FloatingIcon } from './FloatingIcon';
 import { FloatingWindow } from './FloatingWindow';
-import { IconBookmark, IconClose } from './icons';
+import { IconBookmark, IconCards, IconClose } from './icons';
 import { SelectionToolbar } from './SelectionToolbar';
 
 export function ContentOverlay() {
@@ -30,6 +32,10 @@ export function ContentOverlay() {
   const excerptTimer = useRef<number | null>(null);
   const excerptRequestSeq = useRef(0);
   const excerptSavingSeqRef = useRef<number | null>(null);
+  const [cardLoading, setCardLoading] = useState(false);
+  const [cardResult, setCardResult] = useState<KnowledgeCard | null>(null);
+  const cardTimer = useRef<number | null>(null);
+  const cardRequestSeq = useRef(0);
 
   const showNotice = (message: string) => {
     setNotice(message);
@@ -94,6 +100,10 @@ export function ContentOverlay() {
         window.clearTimeout(excerptTimer.current);
         excerptTimer.current = null;
       }
+      if (cardTimer.current !== null) {
+        window.clearTimeout(cardTimer.current);
+        cardTimer.current = null;
+      }
     };
   }, []);
 
@@ -133,6 +143,7 @@ export function ContentOverlay() {
       );
       return;
     }
+    dismissCardPreview();
     const seq = ++excerptRequestSeq.current;
     void rpc
       .addExcerpt({ text, page })
@@ -190,6 +201,59 @@ export function ContentOverlay() {
     }
   };
 
+  const clearCardTimer = () => {
+    if (cardTimer.current !== null) {
+      window.clearTimeout(cardTimer.current);
+      cardTimer.current = null;
+    }
+  };
+
+  const scheduleCardDismiss = (delay: number) => {
+    clearCardTimer();
+    cardTimer.current = window.setTimeout(() => {
+      cardTimer.current = null;
+      setCardResult(null);
+    }, delay);
+  };
+
+  const dismissCardPreview = () => {
+    cardRequestSeq.current += 1;
+    clearCardTimer();
+    setCardLoading(false);
+    setCardResult(null);
+  };
+
+  const handleCreateCard = (
+    text: string,
+    page: { title: string; url: string }
+  ) => {
+    if (!text.trim()) return;
+    if (text.length > MAX_CARD_SOURCE_CHARS) {
+      showNotice(
+        `选中内容过长（最多 ${MAX_CARD_SOURCE_CHARS} 字），请分段后生成知识卡片`
+      );
+      return;
+    }
+    dismissExcerptCard();
+    const seq = ++cardRequestSeq.current;
+    clearCardTimer();
+    setCardResult(null);
+    setCardLoading(true);
+    void rpc
+      .generateCard({ kind: 'selection', text, page })
+      .then((card) => {
+        if (seq !== cardRequestSeq.current) return;
+        setCardLoading(false);
+        setCardResult(card);
+        scheduleCardDismiss(15000);
+      })
+      .catch((error: unknown) => {
+        if (seq !== cardRequestSeq.current) return;
+        setCardLoading(false);
+        showNotice(rpc.friendlyRpcError(error));
+      });
+  };
+
   const handleSelectionAction = (
     action: PendingSelectionAction,
     text: string,
@@ -240,6 +304,7 @@ export function ContentOverlay() {
         enabled={uiSettings.selectionToolbar}
         onAction={handleSelectionAction}
         onExcerpt={handleExcerpt}
+        onCreateCard={handleCreateCard}
         translateOptions={{
           codeDirect: uiSettings.translateCode,
           useContext: uiSettings.translateContext,
@@ -345,6 +410,67 @@ export function ContentOverlay() {
               </button>
             </div>
           )}
+        </div>
+      ) : null}
+      {cardLoading ? (
+        <div className="ds-excerpt-card ds-card-result-card" role="status">
+          <div className="ds-excerpt-card-head">
+            <span className="ds-excerpt-card-icon" aria-hidden="true">
+              <IconCards size={13} />
+            </span>
+            <span className="ds-excerpt-card-title">正在生成知识卡片…</span>
+          </div>
+        </div>
+      ) : null}
+      {cardResult ? (
+        <div
+          className="ds-excerpt-card ds-card-result-card"
+          role="status"
+          onMouseEnter={clearCardTimer}
+          onMouseLeave={() => scheduleCardDismiss(6000)}
+        >
+          <div className="ds-excerpt-card-head">
+            <span className="ds-excerpt-card-icon" aria-hidden="true">
+              <IconCards size={13} />
+            </span>
+            <span className="ds-excerpt-card-title">已生成知识卡片</span>
+            <button
+              type="button"
+              className="ds-excerpt-card-close"
+              aria-label="关闭"
+              onClick={dismissCardPreview}
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+          <div className="ds-card-result-title">{cardResult.title}</div>
+          <div className="ds-card-result-summary">{cardResult.summary}</div>
+          <ul className="ds-card-result-points">
+            {cardResult.points.slice(0, 3).map((point, index) => (
+              <li key={index}>{point}</li>
+            ))}
+          </ul>
+          <div className="ds-excerpt-card-actions">
+            <button
+              type="button"
+              className="ds-button ds-button-small"
+              onClick={dismissCardPreview}
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              className="ds-button ds-button-small ds-button-primary"
+              onClick={() => {
+                dismissCardPreview();
+                void rpc.openCardsPage().catch((error: unknown) => {
+                  showNotice(rpc.friendlyRpcError(error));
+                });
+              }}
+            >
+              查看知识卡片
+            </button>
+          </div>
         </div>
       ) : null}
       {notice ? (

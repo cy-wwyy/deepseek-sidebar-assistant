@@ -4,6 +4,7 @@ import type {
   ConversationSearchResult,
   ConversationSummary,
   DisplayMode,
+  KnowledgeCard,
   PendingSelection,
   QuoteAttachment,
   ScreenshotAttachment,
@@ -67,6 +68,9 @@ export type SidebarState = {
     content: string
   ) => Promise<boolean>;
   rollbackToMessage: (messageId: string) => Promise<boolean>;
+  generateKnowledgeCardFromMessage: (
+    assistantMessageId: string
+  ) => Promise<KnowledgeCard | null>;
   stop: () => void;
   setThinking: (value: boolean) => Promise<void>;
   setSearch: (value: boolean) => Promise<void>;

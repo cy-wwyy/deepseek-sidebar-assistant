@@ -243,10 +243,10 @@ export function SettingsPanel() {
     }
     const confirmed = window.confirm(
       `从「${file.name}」导入备份？\n\n` +
-        '将导入对话、摘录并恢复设置（不含 API Key）；' +
+        '将导入对话、摘录、知识卡片并恢复设置（不含 API Key）；' +
         (overwriteExisting
-          ? '本机同 ID 对话与摘录会被备份覆盖。'
-          : '本机已有同 ID 对话与摘录会保留，不会覆盖；同页同原文摘录的笔记会合并。')
+          ? '本机同 ID 对话、摘录与知识卡片会被备份覆盖。'
+          : '本机已有同 ID 对话、摘录与知识卡片会保留，不会覆盖；同页同原文摘录的笔记会合并。')
     );
     if (!confirmed) return;
     setBackupBusy('import');
@@ -987,6 +987,15 @@ export function SettingsPanel() {
           </button>
           <button
             type="button"
+            className="ds-button"
+            onClick={() => {
+              void rpc.openCardsPage().catch(() => undefined);
+            }}
+          >
+            打开知识卡片
+          </button>
+          <button
+            type="button"
             className="ds-button ds-button-danger"
             onClick={() => {
               if (window.confirm('清空本机全部对话历史？清空后不可恢复。')) {
@@ -1002,7 +1011,7 @@ export function SettingsPanel() {
       <section className="ds-settings-section">
         <h3>备份与恢复</h3>
         <p className="ds-settings-hint">
-          完整备份包含全部对话、摘录与笔记、本机设置（深度思考、智能搜索、显示与翻译设置等），不包含
+          完整备份包含全部对话、摘录与笔记、知识卡片、本机设置（深度思考、智能搜索、显示与翻译设置等），不包含
           API Key。截图会随对话一起保存，备份文件可能较大（导入上限{' '}
           {Math.floor(MAX_BACKUP_BYTES / 1024 / 1024)} MB）。
         </p>
@@ -1047,9 +1056,9 @@ export function SettingsPanel() {
         </p>
         <label className="ds-switch-row">
           <span>
-            <strong>导入时覆盖同 ID 对话与摘录</strong>
+            <strong>导入时覆盖同 ID 对话、摘录与知识卡片</strong>
             <small>
-              默认关闭：本机已存在的同 ID 对话与摘录保留，仅导入新内容（同页同原文摘录的笔记会合并）；设置始终按备份恢复（不含
+              默认关闭：本机已存在的同 ID 对话、摘录与知识卡片保留，仅导入新内容（同页同原文摘录的笔记会合并）；设置始终按备份恢复（不含
               API Key）。
             </small>
           </span>
@@ -1073,7 +1082,7 @@ export function SettingsPanel() {
       <section className="ds-settings-section">
         <h3>当前版本</h3>
         <p className="ds-settings-hint">
-          v1.2.0：新增会话页面关联、页面图片理解、完整备份与 DSH 兼容导出、编号目录与章节读取、自定义提示词与斜杠指令、推荐追问、摘录与笔记、会话内搜索及消息编辑/重生成/回退，并修复审查发现的问题。
+          v1.3.0：新增知识卡片与复习自测（从选中文字或助手回复提炼结构化卡片，支持搜索筛选、编辑、待复习队列自测、间隔复习与完整备份），并保留 v1.2.0 的阅读辅助能力。
         </p>
       </section>
     </div>

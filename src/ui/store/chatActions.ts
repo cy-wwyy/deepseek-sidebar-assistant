@@ -15,6 +15,7 @@ import {
 import type {
   AppMessage,
   ChatConversation,
+  KnowledgeCard,
   QuoteAttachment,
   ScreenshotAttachment,
   SettingsStatus,
@@ -41,6 +42,7 @@ type ChatActions = Pick<
   | 'regenerateMessage'
   | 'editUserMessageAndResend'
   | 'rollbackToMessage'
+  | 'generateKnowledgeCardFromMessage'
   | 'stop'
   | 'takePending'
   | 'applyPending'
@@ -721,6 +723,35 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
           removeIds: removedIds,
         },
       });
+    },
+
+    generateKnowledgeCardFromMessage: async (assistantMessageId) => {
+      const state = get();
+      if (state.streaming) {
+        get().showToast('正在生成回复，请稍候');
+        return null;
+      }
+      if (!state.settings?.configured) {
+        openSettingsPage(get);
+        get().showToast('请先配置 DeepSeek API Key');
+        return null;
+      }
+      const active = state.active;
+      if (!active) return null;
+      try {
+        const card: KnowledgeCard = await rpc.generateCard({
+          kind: 'conversation',
+          conversationId: active.id,
+          messageId: assistantMessageId,
+        });
+        get().showToast(`已生成知识卡片「${card.title}」`);
+        return card;
+      } catch (error) {
+        get().showToast(
+          error instanceof Error ? error.message : '生成知识卡片失败'
+        );
+        return null;
+      }
     },
 
     rollbackToMessage: async (messageId) => {

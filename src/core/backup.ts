@@ -1,8 +1,10 @@
+import { sanitizeKnowledgeCard } from './cards';
 import { sanitizeExcerpt } from './excerpts';
 import type {
   AppMessage,
   ChatConversation,
   Excerpt,
+  KnowledgeCard,
   Citation,
   LocalToolUseBlock,
   MessageStatus,
@@ -49,19 +51,23 @@ export type BackupFile = {
   settings: BackupSettings;
   conversations: ChatConversation[];
   excerpts: Excerpt[];
+  cards: KnowledgeCard[];
 };
 
 export type ParsedBackup = {
   conversations: ChatConversation[];
   settings: SettingsSavePatch | null;
   excerpts: Excerpt[];
+  cards: KnowledgeCard[];
   invalidConversations: number;
   invalidExcerpts: number;
+  invalidCards: number;
   legacy: boolean;
 };
 
 export type CreateBackupOptions = {
   excerpts?: Excerpt[];
+  cards?: KnowledgeCard[];
   now?: Date;
 };
 
@@ -81,6 +87,10 @@ export type BackupRestoreResult = {
   excerptsOverwritten: number;
   excerptsSkippedExisting: number;
   invalidExcerpts: number;
+  cardsImported: number;
+  cardsOverwritten: number;
+  cardsSkippedExisting: number;
+  invalidCards: number;
 };
 
 const MESSAGE_STATUSES: ReadonlySet<string> = new Set([
@@ -114,6 +124,9 @@ export function createBackup(
   const excerpts = (options.excerpts ?? [])
     .map((item) => sanitizeExcerpt(item))
     .filter((item): item is Excerpt => item !== null);
+  const cards = (options.cards ?? [])
+    .map((item) => sanitizeKnowledgeCard(item))
+    .filter((item): item is KnowledgeCard => item !== null);
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -143,6 +156,7 @@ export function createBackup(
       return rest;
     }),
     excerpts,
+    cards,
   };
 }
 
@@ -589,19 +603,38 @@ export function parseBackupFile(
   } else if (parsed.excerpts !== undefined) {
     invalidExcerpts += 1;
   }
+  const cards: KnowledgeCard[] = [];
+  const seenCardIds = new Set<string>();
+  let invalidCards = 0;
+  if (Array.isArray(parsed.cards)) {
+    for (const item of parsed.cards) {
+      const card = sanitizeKnowledgeCard(item);
+      if (!card || seenCardIds.has(card.id)) {
+        invalidCards += 1;
+        continue;
+      }
+      seenCardIds.add(card.id);
+      cards.push(card);
+    }
+  } else if (parsed.cards !== undefined) {
+    invalidCards += 1;
+  }
   if (
     conversations.length === 0 &&
     excerpts.length === 0 &&
+    cards.length === 0 &&
     settings === null
   ) {
-    throw new Error('备份文件中没有可导入的对话、摘录或设置');
+    throw new Error('备份文件中没有可导入的对话、摘录、知识卡片或设置');
   }
   return {
     conversations,
     settings,
     excerpts,
+    cards,
     invalidConversations,
     invalidExcerpts,
+    invalidCards,
     legacy: !hasFormat,
   };
 }

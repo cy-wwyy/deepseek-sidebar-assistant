@@ -1,8 +1,11 @@
 import type { BackupRestoreResult } from './backup';
+import type { KnowledgeCardGenerateInput } from './cards';
 import type {
   ChatConversation,
   Excerpt,
   ExcerptAddResult,
+  KnowledgeCard,
+  KnowledgeCardFields,
   ChatPortMessage,
   ChatPortResponse,
   ConversationPatch,
@@ -179,6 +182,38 @@ export function deleteExcerpt(id: string): Promise<boolean> {
 
 export function openExcerptsPage(): Promise<boolean> {
   return sendRpc<boolean>({ type: 'ui:open-excerpts' });
+}
+
+export function listCards(): Promise<KnowledgeCard[]> {
+  return sendRpc<KnowledgeCard[]>({ type: 'cards:list' });
+}
+
+export function generateCard(
+  source: KnowledgeCardGenerateInput
+): Promise<KnowledgeCard> {
+  return sendRpc<KnowledgeCard>({ type: 'cards:generate', source });
+}
+
+export function updateCard(
+  id: string,
+  fields: KnowledgeCardFields
+): Promise<KnowledgeCard> {
+  return sendRpc<KnowledgeCard>({ type: 'cards:update', id, ...fields });
+}
+
+export function deleteCard(id: string): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'cards:delete', id });
+}
+
+export function reviewCard(
+  id: string,
+  remembered: boolean
+): Promise<KnowledgeCard> {
+  return sendRpc<KnowledgeCard>({ type: 'cards:review', id, remembered });
+}
+
+export function openCardsPage(): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'ui:open-cards' });
 }
 
 export function generateFollowUps(

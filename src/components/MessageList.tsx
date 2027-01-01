@@ -29,6 +29,9 @@ export function MessageList({
     (state) => state.editUserMessageAndResend
   );
   const rollbackToMessage = useSidebarStore((state) => state.rollbackToMessage);
+  const generateKnowledgeCardFromMessage = useSidebarStore(
+    (state) => state.generateKnowledgeCardFromMessage
+  );
 
   const pauseFollow = () => {
     if (!followingRef.current) return;
@@ -260,6 +263,17 @@ export function MessageList({
                         }
                         void rollbackToMessage(message.id);
                       }
+                    : undefined
+                }
+                onCreateCard={
+                  !streaming &&
+                  !isUser &&
+                  message.status !== 'error' &&
+                  message.content.trim().length > 0
+                    ? async () =>
+                        Boolean(
+                          await generateKnowledgeCardFromMessage(message.id)
+                        )
                     : undefined
                 }
               />

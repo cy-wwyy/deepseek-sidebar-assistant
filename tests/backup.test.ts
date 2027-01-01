@@ -11,9 +11,34 @@ import {
 import type {
   ChatConversation,
   Excerpt,
+  KnowledgeCard,
   ScreenshotAttachment,
   SettingsStatus,
 } from '../src/core/types';
+
+const card: KnowledgeCard = {
+  id: 'card-1',
+  title: '示例知识卡片',
+  summary: '一句话概括核心结论。',
+  points: ['要点一', '要点二'],
+  question: '这个结论成立的前提是什么？',
+  answer: '参考答案内容。',
+  source: {
+    kind: 'selection',
+    text: '选中的原文片段',
+    page: { title: '示例页面', url: 'https://example.com/a' },
+    pageKey: 'https://example.com/a',
+  },
+  createdAt: 30,
+  updatedAt: 31,
+  review: {
+    stage: 1,
+    dueAt: 86400031,
+    reviewCount: 1,
+    rememberedCount: 1,
+    lastReviewedAt: 31,
+  },
+};
 
 const excerpt: Excerpt = {
   id: 'excerpt-1',
@@ -134,7 +159,11 @@ describe('backup', () => {
     const backup = createBackup(
       [conversation('c1', { pinned: true })],
       status,
-      { now: new Date('2027-01-01T00:00:00.000Z'), excerpts: [excerpt] }
+      {
+        now: new Date('2027-01-01T00:00:00.000Z'),
+        excerpts: [excerpt],
+        cards: [card],
+      }
     );
     expect(backup.format).toBe(BACKUP_FORMAT);
     expect(backup.version).toBe(BACKUP_VERSION);
@@ -158,6 +187,7 @@ describe('backup', () => {
     });
     expect(backup.conversations[0]?.pinned).toBe(true);
     expect(backup.excerpts).toEqual([excerpt]);
+    expect(backup.cards).toEqual([card]);
     const serialized = serializeBackup(backup);
     expect(serialized).not.toContain('apiKey');
     expect(serialized).not.toContain('"configured"');
@@ -169,13 +199,18 @@ describe('backup', () => {
 
   it('round-trips conversations, excerpts, and settings', () => {
     const original = conversation('c1', { pinned: true });
-    const backup = createBackup([original], status, { excerpts: [excerpt] });
+    const backup = createBackup([original], status, {
+      excerpts: [excerpt],
+      cards: [card],
+    });
     const parsed = parseBackupFile(serializeBackup(backup));
     expect(parsed.legacy).toBe(false);
     expect(parsed.invalidConversations).toBe(0);
     expect(parsed.invalidExcerpts).toBe(0);
+    expect(parsed.invalidCards).toBe(0);
     expect(parsed.conversations).toEqual([original]);
     expect(parsed.excerpts).toEqual([excerpt]);
+    expect(parsed.cards).toEqual([card]);
     expect(parsed.settings).toEqual({
       thinking: true,
       search: false,
@@ -289,6 +324,45 @@ describe('backup', () => {
       { id: 'n1', text: '有效笔记', createdAt: 20 },
     ]);
     expect(parsed.invalidExcerpts).toBe(3);
+  });
+
+  it('skips invalid and duplicate cards and counts them', () => {
+    const parsed = parseBackupFile(
+      JSON.stringify({
+        format: BACKUP_FORMAT,
+        version: BACKUP_VERSION,
+        settings: { search: true },
+        conversations: [],
+        cards: [
+          card,
+          { ...card, title: '   ' },
+          { ...card, source: { kind: 'selection', text: '   ' } },
+          { ...card },
+          { ...card, id: 'card-2', points: ['  valid point  ', '   '] },
+        ],
+      })
+    );
+    expect(parsed.cards.map((item) => item.id)).toEqual([
+      'card-1',
+      'card-2',
+    ]);
+    expect(parsed.cards[1]?.points).toEqual(['valid point']);
+    expect(parsed.invalidCards).toBe(3);
+  });
+
+  it('accepts a backup containing only cards', () => {
+    const parsed = parseBackupFile(
+      JSON.stringify({
+        format: BACKUP_FORMAT,
+        version: BACKUP_VERSION,
+        conversations: [],
+        cards: [card],
+      })
+    );
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.excerpts).toEqual([]);
+    expect(parsed.settings).toBeNull();
+    expect(parsed.cards).toEqual([card]);
   });
 
   it('accepts a backup containing only excerpts', () => {

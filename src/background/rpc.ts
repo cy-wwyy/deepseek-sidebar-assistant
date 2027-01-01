@@ -1,5 +1,9 @@
 import { parseBackupFile, type BackupRestoreResult } from '../core/backup';
 import {
+  parseKnowledgeCardFields,
+  parseKnowledgeCardGenerateInput,
+} from '../core/cards';
+import {
   parseExcerptInput,
   parseExcerptNote,
 } from '../core/excerpts';
@@ -13,15 +17,20 @@ import {
   deleteConversation,
   addExcerpt,
   addExcerptNote,
+  deleteCard,
   deleteExcerpt,
   deleteExcerptNote,
   getAllConversations,
   getConversation,
+  importCards,
   importConversations,
   importExcerpts,
+  listCards,
   listConversations,
   listExcerpts,
+  reviewCard,
   saveConversation,
+  updateCard,
   updateConversation,
   updateExcerptNote,
 } from '../core/db';
@@ -48,6 +57,7 @@ import { uniqueHttpUrls } from '../lib/url';
 import { locateTextInTab, scrollToPageSectionInTab } from './pageTools';
 import { takePendingSelection } from './pending';
 import { captureVisibleTabWithHiddenUi, uploadScreenshot } from './screenshot';
+import { generateKnowledgeCard } from './cards';
 import { generateFollowUpQuestions } from './suggestions';
 
 function isFiniteNumber(value: unknown): value is number {
@@ -169,6 +179,39 @@ export async function handleRpc(
       if (!id) throw new Error('缺少摘录 ID');
       return deleteExcerpt(id);
     }
+    case 'cards:list':
+      return listCards();
+    case 'cards:generate': {
+      const input = parseKnowledgeCardGenerateInput(message.source);
+      return generateKnowledgeCard(input);
+    }
+    case 'cards:update': {
+      const id = typeof message.id === 'string' ? message.id.trim() : '';
+      if (!id) throw new Error('缺少卡片 ID');
+      const fields = parseKnowledgeCardFields(message);
+      const updated = await updateCard(id, (card) => ({
+        ...card,
+        ...fields,
+        updatedAt: Math.max(card.updatedAt, Date.now()),
+      }));
+      if (!updated) throw new Error('知识卡片不存在');
+      return updated;
+    }
+    case 'cards:delete': {
+      const id = typeof message.id === 'string' ? message.id.trim() : '';
+      if (!id) throw new Error('缺少卡片 ID');
+      return deleteCard(id);
+    }
+    case 'cards:review': {
+      const id = typeof message.id === 'string' ? message.id.trim() : '';
+      if (!id) throw new Error('缺少卡片 ID');
+      if (typeof message.remembered !== 'boolean') {
+        throw new Error('无效的复习结果');
+      }
+      const updated = await reviewCard(id, message.remembered, Date.now());
+      if (!updated) throw new Error('知识卡片不存在');
+      return updated;
+    }
     case 'followups:generate': {
       const conversationId =
         typeof message.conversationId === 'string'
@@ -248,6 +291,7 @@ export async function handleRpc(
         parsed.excerpts,
         overwrite
       );
+      const importedCards = await importCards(parsed.cards, overwrite);
       if (parsed.settings) {
         await saveSettings(parsed.settings);
       }
@@ -261,6 +305,10 @@ export async function handleRpc(
         excerptsOverwritten: importedExcerpts.overwritten,
         excerptsSkippedExisting: importedExcerpts.skippedExisting,
         invalidExcerpts: parsed.invalidExcerpts,
+        cardsImported: importedCards.imported,
+        cardsOverwritten: importedCards.overwritten,
+        cardsSkippedExisting: importedCards.skippedExisting,
+        invalidCards: parsed.invalidCards,
       };
       return result;
     }
@@ -275,6 +323,11 @@ export async function handleRpc(
     case 'ui:open-excerpts':
       await chrome.tabs.create({
         url: chrome.runtime.getURL('excerpts.html'),
+      });
+      return true;
+    case 'ui:open-cards':
+      await chrome.tabs.create({
+        url: chrome.runtime.getURL('cards.html'),
       });
       return true;
     case 'pages:open': {

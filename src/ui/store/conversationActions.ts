@@ -290,12 +290,13 @@ export function createConversationActions({
 
     exportBackupJson: async () => {
       try {
-        const [all, status, excerpts] = await Promise.all([
+        const [all, status, excerpts, cards] = await Promise.all([
           rpc.getAllConversations(),
           rpc.getSettingsStatus(),
           rpc.listExcerpts(),
+          rpc.listCards(),
         ]);
-        const backup = createBackup(all, status, { excerpts });
+        const backup = createBackup(all, status, { excerpts, cards });
         const date = new Date().toISOString().slice(0, 10);
         downloadText(
           `deepseek-sidebar-backup-${date}.json`,
@@ -303,7 +304,7 @@ export function createConversationActions({
           'application/json;charset=utf-8'
         );
         get().showToast(
-          `已导出完整备份：${all.length} 个对话、${excerpts.length} 条摘录（不含 API Key）`
+          `已导出完整备份：${all.length} 个对话、${excerpts.length} 条摘录、${cards.length} 张知识卡片（不含 API Key）`
         );
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : '导出失败');
@@ -366,7 +367,7 @@ export function createConversationActions({
         }
         set({ settings, conversations, activeId, active, followUps: [] });
         const message =
-          `已恢复 ${result.imported} 个对话、${result.excerptsImported} 条摘录` +
+          `已恢复 ${result.imported} 个对话、${result.excerptsImported} 条摘录、${result.cardsImported} 张知识卡片` +
           (result.overwritten > 0 ? `（覆盖 ${result.overwritten} 个）` : '') +
           (result.skippedExisting > 0
             ? `，跳过本机已有 ${result.skippedExisting} 个`
@@ -380,6 +381,15 @@ export function createConversationActions({
             : '') +
           (result.invalidExcerpts > 0
             ? `，忽略无效 ${result.invalidExcerpts} 条摘录`
+            : '') +
+          (result.cardsOverwritten > 0
+            ? `，覆盖 ${result.cardsOverwritten} 张知识卡片`
+            : '') +
+          (result.cardsSkippedExisting > 0
+            ? `，跳过已有 ${result.cardsSkippedExisting} 张知识卡片`
+            : '') +
+          (result.invalidCards > 0
+            ? `，忽略无效 ${result.invalidCards} 张知识卡片`
             : '') +
           (result.settingsRestored ? '，设置已恢复' : '') +
           '（API Key 未改动）';

@@ -17,6 +17,15 @@ import {
   IconTrash,
 } from './icons';
 
+const PICKER_FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'a[href]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
 function groupConversations(conversations: ConversationSummary[]) {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
@@ -87,10 +96,72 @@ export function Sider({ onClose }: { onClose: () => void }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const cancelEditRef = useRef(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerReturnFocusRef = useRef<HTMLElement | null>(null);
   const [pendingSelection, setPendingSelection] = useState<{
     conversation: ConversationSummary;
     selected: string[];
   } | null>(null);
+  const pickerOpen = pendingSelection !== null;
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const dialog = pickerRef.current;
+    if (!dialog) return;
+    const previous =
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+    pickerReturnFocusRef.current = previous;
+    const firstFocusable = dialog.querySelector<HTMLElement>(
+      PICKER_FOCUSABLE_SELECTOR
+    );
+    (firstFocusable ?? dialog).focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPendingSelection(null);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(PICKER_FOCUSABLE_SELECTOR)
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      const target = pickerReturnFocusRef.current;
+      pickerReturnFocusRef.current = null;
+      if (target?.isConnected) {
+        try {
+          target.focus({ preventScroll: true });
+        } catch {
+          target.focus();
+        }
+      }
+    };
+  }, [pickerOpen]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -329,7 +400,13 @@ export function Sider({ onClose }: { onClose: () => void }) {
             value={query}
             placeholder="搜索对话…"
             aria-label="搜索历史对话"
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setQuery(next);
+              // 查询变化时立即清空旧结果，避免防抖窗口内展示上一次查询的结果。
+              setResults(null);
+              setSearching(next.trim().length > 0);
+            }}
           />
         </div>
 
@@ -394,10 +471,12 @@ export function Sider({ onClose }: { onClose: () => void }) {
           onClick={() => setPendingSelection(null)}
         >
           <div
+            ref={pickerRef}
             className="ds-page-picker"
             role="dialog"
             aria-modal="true"
             aria-label="选择要打开的关联页面"
+            tabIndex={-1}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="ds-page-picker-head">

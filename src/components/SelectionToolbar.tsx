@@ -10,6 +10,7 @@ import { copyText } from '../lib/clipboard';
 import { extractSelectionContext } from '../lib/selectionContext';
 import {
   IconBookmark,
+  IconCards,
   IconCheck,
   IconClose,
   IconCopy,
@@ -121,6 +122,7 @@ export function SelectionToolbar({
   enabled = true,
   onAction,
   onExcerpt,
+  onCreateCard,
   translateOptions = DEFAULT_TRANSLATE_OPTIONS,
 }: {
   enabled?: boolean;
@@ -130,6 +132,7 @@ export function SelectionToolbar({
     page: { title: string; url: string }
   ) => void;
   onExcerpt?: (text: string, page: { title: string; url: string }) => void;
+  onCreateCard?: (text: string, page: { title: string; url: string }) => void;
   translateOptions?: SelectionTranslateOptions;
 }) {
   const [visible, setVisible] = useState(false);
@@ -419,7 +422,7 @@ export function SelectionToolbar({
     window.innerHeight
   );
 
-  const run = (action: SelectionAction | 'copy' | 'excerpt') => {
+  const run = (action: SelectionAction | 'copy' | 'excerpt' | 'card') => {
     if (action === 'translate') {
       translate();
       return;
@@ -434,6 +437,8 @@ export function SelectionToolbar({
       void copyText(text);
     } else if (action === 'excerpt') {
       onExcerpt?.(text, page);
+    } else if (action === 'card') {
+      onCreateCard?.(text, page);
     } else {
       // 划词翻译已改为页面内显示，其余动作交给外层（侧边栏或浮窗）处理。
       onAction(action, text, page);
@@ -517,6 +522,15 @@ export function SelectionToolbar({
         >
           <IconBookmark size={15} />
           <span>摘录</span>
+        </button>
+        <button
+          type="button"
+          className="dst-button"
+          onClick={() => run('card')}
+          title="用 AI 将选中文字提炼为知识卡片"
+        >
+          <IconCards size={15} />
+          <span>卡片</span>
         </button>
         <span className="dst-divider" aria-hidden="true" />
         <button
