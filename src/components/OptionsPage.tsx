@@ -7,8 +7,8 @@ export function OptionsPage() {
   const init = useSidebarStore((state) => state.init);
 
   useEffect(() => {
-    // 设置页不需要恢复侧边栏上一次打开的会话。
-    void init({ restoreActive: false });
+    // 设置页不恢复上次会话，也不能消费发给侧边栏/浮窗的待处理划词。
+    void init({ restoreActive: false, consumePending: false });
   }, [init]);
 
   return (

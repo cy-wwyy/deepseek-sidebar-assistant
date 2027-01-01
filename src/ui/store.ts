@@ -161,7 +161,10 @@ export type SidebarState = {
   focusTick: number;
   handleChatEvent: (message: ChatPortResponse) => Promise<void>;
   handleChatDisconnected: () => Promise<void>;
-  init: (options?: { restoreActive?: boolean }) => Promise<void>;
+  init: (options?: {
+    restoreActive?: boolean;
+    consumePending?: boolean;
+  }) => Promise<void>;
   refreshSettings: () => Promise<void>;
   saveSettings: (patch: SettingsSavePatch) => Promise<{ ok: boolean; error?: string }>;
   clearKey: () => Promise<void>;
@@ -620,6 +623,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
 
     init: async (options) => {
       const restoreActive = options?.restoreActive !== false;
+      const consumePending = options?.consumePending !== false;
       try {
         const [settings, conversations] = await Promise.all([
           rpc.getSettingsStatus(),
@@ -656,7 +660,9 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
           ready: true,
           ...(active && activeId ? { activeId, active } : {}),
         });
-        void get().takePending();
+        if (consumePending) {
+          void get().takePending();
+        }
       } catch (error) {
         set({
           ready: true,

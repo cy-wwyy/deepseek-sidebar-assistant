@@ -39,8 +39,9 @@ export function SidebarApp({
   const setupOpened = useRef(false);
 
   useEffect(() => {
-    void init();
-  }, [init]);
+    // 只有原生侧边栏消费 background 暂存的待处理划词；浮窗使用本地 pending。
+    void init({ consumePending: surface === 'sidepanel' });
+  }, [init, surface]);
 
   useEffect(() => {
     const onMessage = (message: { type?: string }) => {

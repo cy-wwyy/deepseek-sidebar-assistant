@@ -43,6 +43,7 @@ import {
 import { getUiSettings, UI_SETTINGS_KEY } from '../core/uiSettings';
 import {
   hasPageAccess,
+  notifyPageAccessChange,
   permissionsAffectPageAccess,
   syncPageContentScript,
 } from '../core/pageAccess';
@@ -115,18 +116,23 @@ async function sendPageExtract(
   return response.data;
 }
 
+async function requirePageAccess(): Promise<void> {
+  if (!(await hasPageAccess())) {
+    throw new Error('需要先授权页面访问权限');
+  }
+}
+
 async function extractPageFromTab(
   tabId: number,
   options: PageSliceOptions = {}
 ): Promise<PageContext> {
+  // 权限可能在页面注入脚本后被撤销，读取前始终重新校验。
+  await requirePageAccess();
   // 页面脚本在用户授权后动态注册；已打开的页面可能尚未注入，需要刷新一次。
   try {
     return { ...(await sendPageExtract(tabId, options)), tabId };
   } catch {
-    const granted = await hasPageAccess();
-    if (!granted) {
-      throw new Error('需要先授权页面访问权限');
-    }
+    await requirePageAccess();
     throw new Error('页面工具尚未就绪，请刷新当前网页后重试（chrome:// 等受限页面无法读取）');
   }
 }
@@ -156,6 +162,7 @@ async function searchPageFromTab(
   tabId: number,
   options: PageSearchOptions
 ): Promise<PageSearchToolResult> {
+  await requirePageAccess();
   try {
     return await sendPageSearch(tabId, options);
   } catch (error) {
@@ -163,10 +170,7 @@ async function searchPageFromTab(
     if (message === '搜索词不能为空' || message.startsWith('搜索词不能超过')) {
       throw error;
     }
-    const granted = await hasPageAccess();
-    if (!granted) {
-      throw new Error('需要先授权页面访问权限');
-    }
+    await requirePageAccess();
     throw new Error('页面工具尚未就绪，请刷新当前网页后重试（chrome:// 等受限页面无法读取）');
   }
 }
@@ -503,8 +507,6 @@ async function handleRpc(
       }
       return extractPageFromTab(tabId);
     }
-    case 'page:sync-access':
-      return syncPageContentScript({ injectOpenTabs: true });
     case 'pending:take': {
       const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
       const pending = stored[PENDING_SELECTION_KEY] as PendingSelection | undefined;
@@ -939,6 +941,7 @@ async function handleTranslateStart(
   };
 
   try {
+    await requirePageAccess();
     const result = await translateSelection(
       message.text,
       {
@@ -964,28 +967,34 @@ async function handleTranslateStart(
   }
 }
 
+async function syncPageAccess(
+  options: { injectOpenTabs?: boolean } = {}
+): Promise<void> {
+  const result = await syncPageContentScript(options);
+  // 已注入脚本的页面不会因权限撤销自动卸载，需要通知它们启用/停用扩展 UI。
+  await notifyPageAccessChange(result.granted).catch(() => undefined);
+}
+
 export default defineBackground(() => {
-  void syncPageContentScript().catch((error) => {
+  void syncPageAccess().catch((error) => {
     console.warn('Failed to sync page content script', error);
   });
 
   chrome.runtime.onInstalled.addListener(() => {
-    void syncPageContentScript().catch(() => undefined);
+    void syncPageAccess().catch(() => undefined);
   });
   chrome.runtime.onStartup.addListener(() => {
-    void syncPageContentScript().catch(() => undefined);
+    void syncPageAccess().catch(() => undefined);
   });
   chrome.permissions.onAdded.addListener((permissions) => {
     if (permissionsAffectPageAccess(permissions)) {
       // 授权页面访问或截图权限（<all_urls>）后，注册脚本并尝试立即注入已打开的页面。
-      void syncPageContentScript({ injectOpenTabs: true }).catch(
-        () => undefined
-      );
+      void syncPageAccess({ injectOpenTabs: true }).catch(() => undefined);
     }
   });
   chrome.permissions.onRemoved.addListener((permissions) => {
     if (permissionsAffectPageAccess(permissions)) {
-      void syncPageContentScript().catch(() => undefined);
+      void syncPageAccess().catch(() => undefined);
     }
   });
 

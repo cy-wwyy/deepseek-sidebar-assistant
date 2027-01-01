@@ -26,6 +26,14 @@ export default defineContentScript({
     }
     scope.__deepseekSidebarContentLoaded = true;
 
+    let uiHidden = false;
+    const applyUiHidden = () => {
+      const host = document.querySelector(HOST_TAG) as HTMLElement | null;
+      if (host) {
+        host.style.display = uiHidden ? 'none' : '';
+      }
+    };
+
     setPageContextLoader(async () => ({
       ...extractPageFromDocument(),
       tabId: 0,
@@ -72,6 +80,13 @@ export default defineContentScript({
         }
         return false;
       }
+      if (message?.type === 'page:set-access') {
+        // 页面访问权限被撤销/恢复后立即停用/启用扩展的页面内 UI。
+        uiHidden = message.granted === false;
+        applyUiHidden();
+        sendResponse({ ok: true });
+        return false;
+      }
       if (message?.type === 'page:set-ui-hidden') {
         const host = document.querySelector(HOST_TAG) as HTMLElement | null;
         if (message.hidden) {
@@ -114,5 +129,6 @@ export default defineContentScript({
       },
     });
     ui.mount();
+    applyUiHidden();
   },
 });

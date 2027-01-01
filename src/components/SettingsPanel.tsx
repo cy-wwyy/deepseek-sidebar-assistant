@@ -5,7 +5,6 @@ import {
   MIN_TRANSLATE_CONTEXT_CHARS,
 } from '../core/uiSettings';
 import { hasPageAccess, PAGE_ORIGINS } from '../core/pageAccess';
-import * as rpc from '../core/rpc';
 import { useSidebarStore } from '../ui/store';
 
 type Feedback = { kind: 'ok' | 'error'; text: string } | null;
@@ -326,22 +325,18 @@ export function SettingsPanel() {
               setPageBusy(true);
               void chrome.permissions
                 .request({ origins: PAGE_ORIGINS })
-                .then(async (granted) => {
+                .then((granted) => {
                   if (!granted) {
                     setPageAccess(false);
                     setFeedback({ kind: 'error', text: '未授予页面访问权限' });
                     return;
                   }
                   setPageAccess(true);
-                  const synced = await rpc.syncPageAccess().catch(() => null);
-                  const eligible = synced?.eligibleTabs ?? 0;
-                  const injected = synced?.injectedTabs ?? 0;
-                  const text = !synced
-                    ? '已授权页面访问，请刷新当前网页后使用页面工具'
-                    : eligible > 0 && injected < eligible
-                      ? `已授权页面访问；${injected} 个已打开的网页已启用，其余网页请刷新后使用`
-                      : '已授权页面访问，页面工具已启用';
-                  setFeedback({ kind: 'ok', text });
+                  // background 会监听 permissions.onAdded 动态注册脚本并尝试注入已打开的网页。
+                  setFeedback({
+                    kind: 'ok',
+                    text: '已授权页面访问，页面工具已启用（无法注入的已开网页刷新后生效）',
+                  });
                 })
                 .catch((error: unknown) => {
                   setFeedback({
@@ -396,9 +391,8 @@ export function SettingsPanel() {
                 .then((granted) => {
                   setScreenshotAccess(granted);
                   if (granted) {
+                    // <all_urls> 同时覆盖页面访问，background 会监听授权变化并注册页面脚本。
                     setPageAccess(true);
-                    // <all_urls> 同时覆盖页面访问，触发动态注册与已开页面注入。
-                    void rpc.syncPageAccess().catch(() => undefined);
                   }
                 })
                 .catch(() => setScreenshotAccess(false))

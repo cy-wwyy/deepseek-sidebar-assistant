@@ -4,6 +4,7 @@ import type {
   AppMessage,
   ChatConversation,
   ConversationSummary,
+  PendingSelection,
   SettingsStatus,
 } from '../src/core/types';
 
@@ -48,7 +49,7 @@ const mocks = vi.hoisted(() => {
     getAllConversations: vi.fn(async (): Promise<ChatConversation[]> => []),
     clearAllConversations: vi.fn(async () => true),
     extractPageContext: vi.fn(),
-    takePendingSelection: vi.fn(async () => null),
+    takePendingSelection: vi.fn(async (): Promise<PendingSelection | null> => null),
     ensureScreenshotPermission: vi.fn(async () => ({ granted: true })),
     captureScreenshot: vi.fn(async () => ({
       dataUrl: 'data:image/jpeg;base64,AA==',
@@ -307,6 +308,46 @@ describe('init restore', () => {
 
     expect(useSidebarStore.getState().active).toBeNull();
     expect(mocks.getConversation).not.toHaveBeenCalled();
+  });
+
+  it('does not consume pending selections when consumePending is false (options page)', async () => {
+    mocks.takePendingSelection.mockResolvedValue({
+      id: 'pending-1',
+      action: 'quote',
+      text: '选中的引用',
+      page: { title: '页面', url: 'https://example.com' },
+      tabId: 0,
+      windowId: 0,
+      createdAt: 1,
+    });
+
+    await useSidebarStore.getState().init({
+      restoreActive: false,
+      consumePending: false,
+    });
+    await Promise.resolve();
+
+    expect(mocks.takePendingSelection).not.toHaveBeenCalled();
+    expect(useSidebarStore.getState().quote).toBeNull();
+  });
+
+  it('consumes pending selections by default (side panel)', async () => {
+    mocks.takePendingSelection.mockResolvedValue({
+      id: 'pending-2',
+      action: 'quote',
+      text: '选中的引用',
+      page: { title: '页面', url: 'https://example.com' },
+      tabId: 0,
+      windowId: 0,
+      createdAt: 1,
+    });
+
+    await useSidebarStore.getState().init({ restoreActive: false });
+
+    await vi.waitFor(() => {
+      expect(useSidebarStore.getState().quote?.text).toBe('选中的引用');
+    });
+    expect(mocks.takePendingSelection).toHaveBeenCalledTimes(1);
   });
 
   it('clears a stale last conversation id', async () => {

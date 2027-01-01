@@ -9,7 +9,6 @@ import type {
   SettingsSavePatch,
   SettingsStatus,
 } from './types';
-import type { PageAccessSyncResult } from './pageAccess';
 
 export type RpcResponse<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -93,11 +92,6 @@ export function clearAllConversations(): Promise<boolean> {
 
 export function extractPageContext(tabId: number): Promise<PageContext> {
   return sendRpc<PageContext>({ type: 'page:extract', tabId });
-}
-
-/** 授权变化后同步动态内容脚本的注册状态，并尝试注入已打开的网页。 */
-export function syncPageAccess(): Promise<PageAccessSyncResult> {
-  return sendRpc<PageAccessSyncResult>({ type: 'page:sync-access' });
 }
 
 export function takePendingSelection(): Promise<PendingSelection | null> {

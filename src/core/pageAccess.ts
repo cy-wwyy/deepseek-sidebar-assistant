@@ -1,3 +1,5 @@
+import { createSerialQueue } from './serialQueue';
+
 export const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 export const ALL_URLS_ORIGIN = '<all_urls>';
 export const CONTENT_SCRIPT_ID = 'deepseek-page-assistant';
@@ -27,6 +29,22 @@ export type PageAccessDeps = {
   queryTabs: () => Promise<Array<{ id?: number; url?: string }>>;
   executeScript: (tabId: number, files: string[]) => Promise<void>;
 };
+
+export type PageAccessNotifyDeps = {
+  queryTabs: () => Promise<Array<{ id?: number; url?: string }>>;
+  sendMessage: (tabId: number, message: unknown) => Promise<unknown>;
+};
+
+function httpTabs(
+  tabs: Array<{ id?: number; url?: string }>
+): Array<{ id: number; url: string }> {
+  return tabs.filter(
+    (tab): tab is { id: number; url: string } =>
+      typeof tab.id === 'number' &&
+      typeof tab.url === 'string' &&
+      /^https?:\/\//i.test(tab.url)
+  );
+}
 
 export function permissionsAffectPageAccess(permissions: {
   origins?: string[];
@@ -107,12 +125,7 @@ export async function syncPageContentScriptWith(
     } catch {
       tabs = [];
     }
-    const targets = tabs.filter(
-      (tab): tab is { id: number; url: string } =>
-        typeof tab.id === 'number' &&
-        typeof tab.url === 'string' &&
-        /^https?:\/\//i.test(tab.url)
-    );
+    const targets = httpTabs(tabs);
     eligibleTabs = targets.length;
     for (const tab of targets) {
       try {
@@ -147,20 +160,51 @@ export function getChromePageAccessDeps(): PageAccessDeps {
   };
 }
 
-let syncQueue: Promise<unknown> = Promise.resolve();
+const syncSerial = createSerialQueue();
 
 /** 串行化同步，避免并发注册/更新互相覆盖或抛 Duplicate script ID。 */
 export function syncPageContentScript(
   options: { injectOpenTabs?: boolean } = {}
 ): Promise<PageAccessSyncResult> {
-  const run = () =>
-    syncPageContentScriptWith(getChromePageAccessDeps(), options);
-  const next = syncQueue.then(run, run);
-  syncQueue = next.then(
-    () => undefined,
-    () => undefined
+  return syncSerial.enqueue(() =>
+    syncPageContentScriptWith(getChromePageAccessDeps(), options)
   );
-  return next;
+}
+
+/**
+ * 通知已注入脚本的 http/https 页面启用或停用扩展 UI。
+ * 页面可能没有注入脚本（未授权、受限页面、已刷新失效），发送失败直接忽略。
+ */
+export async function notifyPageAccessChangeWith(
+  deps: PageAccessNotifyDeps,
+  granted: boolean
+): Promise<number> {
+  let tabs: Array<{ id?: number; url?: string }> = [];
+  try {
+    tabs = await deps.queryTabs();
+  } catch {
+    return 0;
+  }
+  let notified = 0;
+  for (const tab of httpTabs(tabs)) {
+    try {
+      await deps.sendMessage(tab.id, { type: 'page:set-access', granted });
+      notified += 1;
+    } catch {
+      // 没有 content script 或页面已卸载
+    }
+  }
+  return notified;
+}
+
+export function notifyPageAccessChange(granted: boolean): Promise<number> {
+  return notifyPageAccessChangeWith(
+    {
+      queryTabs: () => chrome.tabs.query({}),
+      sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+    },
+    granted
+  );
 }
 
 export function hasPageAccess(): Promise<boolean> {

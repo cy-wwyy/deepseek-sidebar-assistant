@@ -6,6 +6,7 @@ import {
   PAGE_ORIGINS,
   buildContentScript,
   isPageAccessGranted,
+  notifyPageAccessChangeWith,
   permissionsAffectPageAccess,
   syncPageContentScriptWith,
   type PageAccessDeps,
@@ -166,5 +167,52 @@ describe('syncPageContentScriptWith', () => {
 
     expect(result.eligibleTabs).toBe(0);
     expect(result.injectedTabs).toBe(0);
+  });
+});
+
+describe('notifyPageAccessChangeWith', () => {
+  it('notifies only http/https tabs and ignores tabs without a content script', async () => {
+    const sendMessage = vi.fn(async (tabId: number) => {
+      if (tabId === 2) throw new Error('Could not establish connection');
+    });
+    const notified = await notifyPageAccessChangeWith(
+      {
+        queryTabs: vi.fn(async () => [
+          { id: 1, url: 'https://example.com/a' },
+          { id: 2, url: 'http://example.org/' },
+          { id: 3, url: 'chrome://extensions' },
+          { url: 'https://no-id.example' },
+          { id: 4 },
+        ]),
+        sendMessage,
+      },
+      false
+    );
+
+    expect(notified).toBe(1);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledWith(1, {
+      type: 'page:set-access',
+      granted: false,
+    });
+    expect(sendMessage).toHaveBeenCalledWith(2, {
+      type: 'page:set-access',
+      granted: false,
+    });
+  });
+
+  it('returns zero when tabs cannot be queried', async () => {
+    const sendMessage = vi.fn(async () => undefined);
+    const notified = await notifyPageAccessChangeWith(
+      {
+        queryTabs: vi.fn(async () => {
+          throw new Error('tabs failed');
+        }),
+        sendMessage,
+      },
+      true
+    );
+    expect(notified).toBe(0);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
