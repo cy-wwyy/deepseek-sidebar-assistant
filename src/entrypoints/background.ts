@@ -23,6 +23,7 @@ import {
   type PageSliceOptions,
 } from '../core/page';
 import { applyAssistantSnapshot } from '../core/conversationSnapshot';
+import { createId } from '../core/id';
 import {
   clearConversations,
   deleteConversation,
@@ -379,7 +380,7 @@ async function translateSelection(
     ? clipTranslationContext(context.after, 'after', ui.translateContextChars)
     : '';
   const message: AppMessage = {
-    id: crypto.randomUUID(),
+    id: createId('msg'),
     role: 'user',
     content: buildTranslationPrompt(source, target, { before, after }),
     blocks: [],
@@ -1089,7 +1090,7 @@ export default defineBackground(() => {
             ? (message.page as { title?: unknown; url?: unknown })
             : {};
         const pending: PendingSelection = {
-          id: crypto.randomUUID(),
+          id: createId('pending'),
           action,
           text: typeof message.text === 'string' ? message.text : '',
           page: {

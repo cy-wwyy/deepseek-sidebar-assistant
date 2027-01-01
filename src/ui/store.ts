@@ -5,6 +5,7 @@ import {
 } from '../core/deepseek/accumulator';
 import { getTextFromBlocks } from '../core/deepseek/request';
 import { downloadText } from '../core/download';
+import { createId } from '../core/id';
 import { conversationsToJson, conversationToMarkdown, safeFilename } from '../core/historyExport';
 import {
   buildSelectionPrompt,
@@ -84,7 +85,7 @@ function ensureChatClient(): ChatClient {
 }
 
 function makeId(prefix: string): string {
-  return `${prefix}-${crypto.randomUUID()}`;
+  return createId(prefix);
 }
 
 function makeTitle(text: string): string {

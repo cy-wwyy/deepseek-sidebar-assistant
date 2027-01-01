@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { createId } from '../core/id';
 import { getUiSettings, UI_SETTINGS_KEY, type UiSettings } from '../core/uiSettings';
 import type { PendingSelection, SelectionAction } from '../core/types';
 import { FloatingIcon } from './FloatingIcon';
 import { FloatingWindow } from './FloatingWindow';
 import { SelectionToolbar } from './SelectionToolbar';
-
-function makePendingId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID();
-  }
-  return `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
 
 export function ContentOverlay() {
   const [uiSettings, setUiSettings] = useState<UiSettings | null>(null);
@@ -76,7 +70,7 @@ export function ContentOverlay() {
       return;
     }
     setPending({
-      id: makePendingId(),
+      id: createId('pending'),
       action,
       text,
       page,
