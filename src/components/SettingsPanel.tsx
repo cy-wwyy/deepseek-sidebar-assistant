@@ -1082,7 +1082,7 @@ export function SettingsPanel() {
       <section className="ds-settings-section">
         <h3>当前版本</h3>
         <p className="ds-settings-hint">
-          v1.3.0：新增知识卡片与复习自测（从选中文字或助手回复提炼结构化卡片，支持搜索筛选、编辑、待复习队列自测、间隔复习与完整备份），并保留 v1.2.0 的阅读辅助能力。
+          v1.0.0：首个正式版本，包含网页阅读辅助、划词解读/翻译/摘录/知识卡片、对话管理、备份恢复与复习自测等完整功能。
         </p>
       </section>
     </div>
