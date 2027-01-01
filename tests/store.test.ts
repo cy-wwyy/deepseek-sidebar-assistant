@@ -363,6 +363,122 @@ describe('init restore', () => {
   });
 });
 
+describe('applyPending', () => {
+  it('explain keeps the existing draft and screenshot', async () => {
+    const screenshot = {
+      id: 'shot-1',
+      fileId: 'file-1',
+      dataUrl: 'data:image/jpeg;base64,AA==',
+      mediaType: 'image/jpeg',
+      name: 'screenshot.jpg',
+      createdAt: 1,
+    };
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      draft: '正在写的草稿',
+      screenshot,
+    });
+
+    await useSidebarStore.getState().applyPending({
+      id: 'pending-explain',
+      action: 'explain',
+      text: '选中的内容',
+      page: { title: '页面', url: 'https://example.com' },
+      createdAt: 1,
+    } as PendingSelection);
+
+    const state = useSidebarStore.getState();
+    expect(state.draft).toBe('正在写的草稿');
+    expect(state.screenshot).toEqual(screenshot);
+    expect(mocks.chatPost).toHaveBeenCalledTimes(1);
+    expect(mocks.chatPost.mock.calls[0]?.[0]).toMatchObject({
+      type: 'chat:start',
+    });
+  });
+
+  it('queued explain does not wipe a draft typed while streaming', async () => {
+    const active: ChatConversation = {
+      id: 'chat-q',
+      title: 't',
+      createdAt: 1,
+      updatedAt: 2,
+      messages: [
+        { id: 'u1', role: 'user', content: 'q', blocks: [], createdAt: 1 },
+        assistantMessage('a1', { status: 'streaming' }),
+      ],
+    };
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      activeId: 'chat-q',
+      active,
+      streaming: true,
+      requestId: 'req-q',
+      streamConversationId: 'chat-q',
+      draft: '流式期间新写的草稿',
+      queuedPending: {
+        id: 'pending-q',
+        action: 'explain',
+        text: '排队解读的选区',
+        page: { title: '页面', url: 'https://example.com' },
+        createdAt: 1,
+      } as PendingSelection,
+    });
+
+    await useSidebarStore.getState().handleChatEvent({
+      type: 'chat:event',
+      requestId: 'req-q',
+      event: { type: 'done' },
+    });
+
+    const state = useSidebarStore.getState();
+    expect(state.draft).toBe('流式期间新写的草稿');
+    expect(state.queuedPending).toBeNull();
+    expect(mocks.chatPost).toHaveBeenCalledTimes(1);
+    expect(mocks.chatPost.mock.calls[0]?.[0]).toMatchObject({
+      type: 'chat:start',
+    });
+  });
+});
+
+describe('stop', () => {
+  it('sends abort after chat:start when clicked while the conversation is still saving', async () => {
+    let resolveSave: () => void = () => undefined;
+    mocks.saveConversation.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = () => resolve(true);
+        })
+    );
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      draft: '你好',
+    });
+
+    const sending = useSidebarStore.getState().send();
+    useSidebarStore.getState().stop();
+    expect(mocks.chatPost).not.toHaveBeenCalled();
+
+    resolveSave();
+    await sending;
+
+    const types = mocks.chatPost.mock.calls.map(
+      (call) => (call[0] as { type: string }).type
+    );
+    expect(types).toEqual(['chat:start', 'chat:abort']);
+    const start = mocks.chatPost.mock.calls[0]?.[0] as { requestId: string };
+    const abort = mocks.chatPost.mock.calls[1]?.[0] as { requestId: string };
+    expect(abort.requestId).toBe(start.requestId);
+  });
+});
+
+describe('clearKey', () => {
+  it('returns the failure message to the settings page', async () => {
+    mocks.clearApiKey.mockRejectedValueOnce(new Error('后台不可用'));
+    const result = await useSidebarStore.getState().clearKey();
+    expect(result).toEqual({ ok: false, error: '后台不可用' });
+  });
+});
+
 describe('exportConversationMarkdown', () => {
   it('exports the selected conversation by id', async () => {
     const conversation: ChatConversation = {

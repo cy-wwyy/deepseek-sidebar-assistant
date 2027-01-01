@@ -40,7 +40,7 @@ export function SettingsPanel() {
   const [contextCharsInput, setContextCharsInput] = useState(
     String(DEFAULT_TRANSLATE_CONTEXT_CHARS)
   );
-  const [busy, setBusy] = useState<'save' | 'test' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'test' | 'clear' | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [pageAccess, setPageAccess] = useState<boolean | null>(null);
   const [pageBusy, setPageBusy] = useState(false);
@@ -123,6 +123,19 @@ export function SettingsPanel() {
     );
   };
 
+  const handleClearKey = async () => {
+    if (!window.confirm('清除本机保存的 DeepSeek API Key？')) return;
+    setBusy('clear');
+    setFeedback(null);
+    const result = await clearKey();
+    setBusy(null);
+    setFeedback(
+      result.ok
+        ? { kind: 'ok', text: '已清除本机 API Key' }
+        : { kind: 'error', text: result.error || '清除 API Key 失败' }
+    );
+  };
+
   const handleSaveContextChars = async () => {
     const parsed = Number(contextCharsInput);
     if (!Number.isFinite(parsed)) {
@@ -194,14 +207,9 @@ export function SettingsPanel() {
               type="button"
               className="ds-button ds-button-danger"
               disabled={busy !== null}
-              onClick={() => {
-                if (window.confirm('清除本机保存的 DeepSeek API Key？')) {
-                  void clearKey();
-                  setFeedback({ kind: 'ok', text: '已清除本机 API Key' });
-                }
-              }}
+              onClick={() => void handleClearKey()}
             >
-              清除 Key
+              {busy === 'clear' ? '清除中…' : '清除 Key'}
             </button>
           ) : null}
           <a

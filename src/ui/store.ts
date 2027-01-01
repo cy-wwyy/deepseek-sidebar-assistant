@@ -167,7 +167,7 @@ export type SidebarState = {
   }) => Promise<void>;
   refreshSettings: () => Promise<void>;
   saveSettings: (patch: SettingsSavePatch) => Promise<{ ok: boolean; error?: string }>;
-  clearKey: () => Promise<void>;
+  clearKey: () => Promise<{ ok: boolean; error?: string }>;
   testKey: () => Promise<{ ok: boolean; error?: string }>;
   newChat: () => void;
   selectConversation: (id: string) => Promise<void>;
@@ -203,6 +203,11 @@ export type SidebarState = {
 };
 
 export const useSidebarStore = create<SidebarState>((set, get) => {
+  // requestId 已创建但 chat:start 尚未发出（正在等待会话落库）时，
+  // 暂停/中止请求需要等 chat:start 发出后再发送 chat:abort。
+  const startsInFlight = new Set<string>();
+  const abortBeforeStart = new Set<string>();
+
   /** 设置统一在独立设置页中修改；侧边栏/浮窗内不再弹出设置对话框。 */
   const openSettingsPage = () => {
     void rpc.openOptionsPage().catch((error) => {
@@ -285,6 +290,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       messages: [...input.history, assistantMessage],
     };
     const requestId = makeId('request');
+    startsInFlight.add(requestId);
     set({
       activeId: conversation.id,
       active: conversation,
@@ -318,6 +324,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         search: input.settings.search,
       });
     } catch (error) {
+      startsInFlight.delete(requestId);
+      abortBeforeStart.delete(requestId);
       const message =
         error instanceof Error
           ? error.message
@@ -341,6 +349,15 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       }
       return false;
     }
+    startsInFlight.delete(requestId);
+    if (abortBeforeStart.delete(requestId)) {
+      // 停止按钮在会话保存期间被点击：补发中止，让后台以已停止状态收尾。
+      try {
+        ensureChatClient().post({ type: 'chat:abort', requestId });
+      } catch {
+        void get().handleChatDisconnected();
+      }
+    }
     return true;
   };
 
@@ -351,6 +368,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     newConversation?: boolean;
     quote?: QuoteAttachment;
     images?: ScreenshotAttachment[];
+    clearComposer?: boolean;
   }): Promise<boolean> => {
     const state = get();
     if (state.streaming) return false;
@@ -395,7 +413,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       conversation: baseConversation,
       history: baseConversation.messages,
       settings: state.settings,
-      clearComposer: true,
+      clearComposer: input.clearComposer !== false,
     });
   };
 
@@ -538,6 +556,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       }
 
       if (event.type === 'done' || event.type === 'aborted' || event.type === 'error') {
+        startsInFlight.delete(message.requestId);
+        abortBeforeStart.delete(message.requestId);
         const status =
           event.type === 'done'
             ? 'done'
@@ -584,6 +604,10 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
       if (!state.streaming) {
         // 空闲时端口断开（如后台休眠）忽略即可，下次发送会自动重连。
         return;
+      }
+      if (state.requestId) {
+        startsInFlight.delete(state.requestId);
+        abortBeforeStart.delete(state.requestId);
       }
       const assistantIndex = state.active
         ? getAssistantIndex(state.active.messages)
@@ -697,8 +721,11 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
         const settings = await rpc.clearApiKey();
         set({ settings });
         get().showToast('已清除 API Key');
+        return { ok: true };
       } catch (error) {
-        get().showToast(error instanceof Error ? error.message : '清除 API Key 失败');
+        const message = error instanceof Error ? error.message : '清除 API Key 失败';
+        get().showToast(message);
+        return { ok: false, error: message };
       }
     },
 
@@ -860,8 +887,16 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
 
     stop: () => {
       const requestId = get().requestId;
-      if (requestId) {
+      if (!requestId) return;
+      if (startsInFlight.has(requestId)) {
+        // chat:start 还在等待保存完成；先记下中止请求，等 start 发出后补发 abort。
+        abortBeforeStart.add(requestId);
+        return;
+      }
+      try {
         ensureChatClient().post({ type: 'chat:abort', requestId });
+      } catch {
+        void get().handleChatDisconnected();
       }
     },
 
@@ -1020,6 +1055,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
           titleText: text,
           newConversation: true,
           quote,
+          // 划词解读不应清空用户输入框里已有的草稿、引用或截图。
+          clearComposer: false,
         });
         return;
       }

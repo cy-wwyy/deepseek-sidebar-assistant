@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useSidebarStore } from '../ui/store';
 import { SettingsPanel } from './SettingsPanel';
+import { Toast } from './Toast';
 
 export function OptionsPage() {
   const ready = useSidebarStore((state) => state.ready);
@@ -26,6 +27,7 @@ export function OptionsPage() {
           <SettingsPanel />
         )}
       </div>
+      <Toast />
     </div>
   );
 }
