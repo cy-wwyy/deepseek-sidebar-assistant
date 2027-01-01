@@ -17,8 +17,9 @@ export function MessageList({
   const containerRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const lastUserIdRef = useRef<string | null>(null);
-  const pointerDownRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
+  const programmaticUntilRef = useRef(0);
+  const wasStreamingRef = useRef(streaming);
   const [following, setFollowing] = useState(true);
   const retryAssistant = useSidebarStore((state) => state.retryAssistant);
 
@@ -37,12 +38,23 @@ export function MessageList({
   const scrollToBottom = (smooth = false) => {
     const element = containerRef.current;
     if (!element) return;
+    // 程序化滚动期间忽略由动画触发的 scroll 事件，避免误判为用户上滑。
+    programmaticUntilRef.current = Date.now() + (smooth ? 600 : 100);
     if (smooth) {
       element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
     } else {
       element.scrollTop = element.scrollHeight;
     }
   };
+
+  useEffect(() => {
+    // 新一轮生成（发送或重试）开始时恢复跟随最新内容。
+    if (streaming && !wasStreamingRef.current) {
+      followingRef.current = true;
+      setFollowing(true);
+    }
+    wasStreamingRef.current = streaming;
+  }, [streaming]);
 
   useEffect(() => {
     const element = containerRef.current;
@@ -74,6 +86,7 @@ export function MessageList({
       return;
     }
 
+    programmaticUntilRef.current = Date.now() + 100;
     element.scrollTop = element.scrollHeight;
   }, [messages, streaming]);
 
@@ -82,6 +95,18 @@ export function MessageList({
       <div
         className="ds-messages"
         ref={containerRef}
+        tabIndex={0}
+        role="log"
+        aria-label="对话消息"
+        onKeyDown={(event) => {
+          if (
+            ['PageUp', 'ArrowUp', 'Home', 'ArrowLeft'].includes(event.key) &&
+            containerRef.current &&
+            containerRef.current.scrollHeight > containerRef.current.clientHeight + 1
+          ) {
+            pauseFollow();
+          }
+        }}
         onScroll={() => {
           const element = containerRef.current;
           if (!element) return;
@@ -89,8 +114,12 @@ export function MessageList({
             element.scrollHeight - element.scrollTop - element.clientHeight;
           if (distance <= AT_BOTTOM_EPSILON_PX) {
             resumeFollow();
-          } else if (
-            pointerDownRef.current &&
+            return;
+          }
+          // 键盘翻页、拖动滚动条等任何用户造成的滚动都会触发这里，
+          // 程序化滚动（自动跟随 / 回到底部动画）由时间窗口豁免。
+          if (
+            Date.now() > programmaticUntilRef.current &&
             element.scrollHeight > element.clientHeight + 1
           ) {
             pauseFollow();
@@ -105,18 +134,6 @@ export function MessageList({
           ) {
             pauseFollow();
           }
-        }}
-        onPointerDown={() => {
-          pointerDownRef.current = true;
-        }}
-        onPointerUp={() => {
-          pointerDownRef.current = false;
-        }}
-        onPointerCancel={() => {
-          pointerDownRef.current = false;
-        }}
-        onPointerLeave={() => {
-          pointerDownRef.current = false;
         }}
         onTouchStart={(event) => {
           touchStartYRef.current = event.touches[0]?.clientY ?? null;

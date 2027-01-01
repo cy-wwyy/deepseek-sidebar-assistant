@@ -55,33 +55,34 @@ npm run zip        # 生成商店上传 ZIP
 ```text
 src/
 ├── entrypoints/
-│   ├── background.ts      # 后台 service worker：RPC、流式对话、工具调用、截图上传
+│   ├── background.ts      # 后台 service worker 入口：生命周期与消息监听
 │   ├── sidepanel/         # 原生侧边栏页面
 │   ├── options/           # 独立设置页
 │   └── content/           # 注入页面的划词工具条、浮窗与页面提取
+├── background/            # RPC 路由、流式对话与工具循环、翻译、截图上传等
 ├── core/
 │   ├── deepseek/          # 请求构造、SSE 解析、流式累积、客户端
 │   ├── page.ts            # 页面提示词、分页读取与页内搜索
 │   ├── pageAccess.ts      # 可选页面访问权限与动态内容脚本注册
-│   ├── settings.ts        # 本地设置
+│   ├── settings.ts        # 本地设置（串行写入）
 │   ├── db.ts              # IndexedDB 会话存储
 │   ├── rpc.ts             # 消息通信封装
 │   └── types.ts           # 公共类型
-├── lib/                   # 页面提取、选区上下文、浮窗几何等工具函数
+├── lib/                   # 页面提取、选区上下文、浮窗几何、URL/剪贴板等工具函数
 ├── components/            # React UI 组件
-├── ui/store.ts            # 侧边栏状态管理
+├── ui/store/              # 侧边栏状态管理（按对话/设置/附件等动作拆分）
 └── styles/                # 样式
 ```
 
-客户端请求、设置读写和对话历史存储都在 background 中完成，content script 不会接触 API Key。
+客户端请求、设置读写和对话历史存储都在 background 中完成。`chrome.storage.local` 仅允许可信扩展上下文（后台与扩展页面）访问，content script 通过 RPC 读取不含密钥的界面状态，接触不到 API Key。
 
 ## 权限与隐私
 
 - **必需权限**：`sidePanel`、`storage`、`unlimitedStorage`、`activeTab`、`scripting`，以及 `https://api.deepseek.com/*`
 - **可选权限**：
-  - `http://*/*`、`https://*/*`：用于页面读取、划词工具条、浮窗和悬浮图标。未授权时不会向任何网页注入脚本；授权后由 background 动态注册页面脚本，并尝试为已打开的普通网页立即注入
-  - `<all_urls>`：截图权限。授予后同时覆盖 http/https 页面访问
-- API Key 保存在本机 `chrome.storage.local`，不会发送到 `https://api.deepseek.com` 以外的服务器
+  - `http://*/*`、`https://*/*`：用于页面读取、划词工具条、浮窗和悬浮图标。未授权时不会向任何网页注入脚本；授权后由 background 动态注册页面脚本，并尝试为已打开的普通网页立即注入。也支持在浏览器站点访问设置中仅授权特定站点
+  - `<all_urls>`：截图权限。授予后同时覆盖 http/https 页面访问。在原生侧边栏中首次点击截图会弹出授权；浮窗运行在页面脚本环境中，无法直接申请权限，会自动打开设置页完成授权
+- API Key 保存在本机 `chrome.storage.local`（仅扩展页面与后台可读），不会发送到 `https://api.deepseek.com` 以外的服务器
 - 对话历史仅保存在本机 IndexedDB，不包含遥测、账号系统或自建后端
 - 截图会先上传至 DeepSeek Files API，再以文件引用随消息发送
 
@@ -93,7 +94,7 @@ src/
 npm run test
 ```
 
-测试覆盖 SSE 解析、请求构造与流式累积、DeepSeek 客户端错误处理、页面提取与搜索、选区上下文、历史导出、浮窗几何、动态页面脚本注册、会话快照与断线恢复等模块。
+测试覆盖 SSE 解析与提前取消、请求构造与流式累积、DeepSeek 客户端错误处理、页面提取与搜索、选区上下文、历史导出、浮窗几何、动态页面脚本注册与权限撤销、设置写入串行化、会话增量补丁/快照与断线恢复、消息 ID 降级、URL 安全处理等模块。
 
 ## 已知限制
 

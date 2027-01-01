@@ -45,11 +45,15 @@ const mocks = vi.hoisted(() => {
       async (_id: string): Promise<ChatConversation | null> => null
     ),
     saveConversation: vi.fn(async (_conversation: ChatConversation) => true),
+    patchConversation: vi.fn(
+      async (_id: string, _patch: unknown): Promise<boolean> => true
+    ),
     deleteConversation: vi.fn(async (_id: string) => true),
     getAllConversations: vi.fn(async (): Promise<ChatConversation[]> => []),
     clearAllConversations: vi.fn(async () => true),
     takePendingSelection: vi.fn(async (): Promise<PendingSelection | null> => null),
-    ensureScreenshotPermission: vi.fn(async () => ({ granted: true })),
+    getLastConversationId: vi.fn(async (): Promise<string | null> => null),
+    setLastConversationId: vi.fn(async (_id: string | null) => true),
     captureScreenshot: vi.fn(async () => ({
       dataUrl: 'data:image/jpeg;base64,AA==',
     })),
@@ -76,11 +80,13 @@ vi.mock('../src/core/rpc', () => ({
   listConversations: mocks.listConversations,
   getConversation: mocks.getConversation,
   saveConversation: mocks.saveConversation,
+  patchConversation: mocks.patchConversation,
   deleteConversation: mocks.deleteConversation,
   getAllConversations: mocks.getAllConversations,
   clearAllConversations: mocks.clearAllConversations,
   takePendingSelection: mocks.takePendingSelection,
-  ensureScreenshotPermission: mocks.ensureScreenshotPermission,
+  getLastConversationId: mocks.getLastConversationId,
+  setLastConversationId: mocks.setLastConversationId,
   captureScreenshot: mocks.captureScreenshot,
   uploadScreenshot: mocks.uploadScreenshot,
 }));
@@ -89,7 +95,6 @@ vi.mock('../src/core/download', () => ({
   downloadText: mocks.downloadText,
 }));
 
-import { LAST_CONVERSATION_KEY } from '../src/core/uiSettings';
 import { useSidebarStore } from '../src/ui/store';
 
 function assistantMessage(
@@ -116,6 +121,9 @@ beforeEach(() => {
   mocks.takePendingSelection.mockResolvedValue(null);
   mocks.getSettingsStatus.mockResolvedValue(mocks.settings);
   mocks.saveConversation.mockResolvedValue(true);
+  mocks.patchConversation.mockResolvedValue(true);
+  mocks.getLastConversationId.mockResolvedValue(null);
+  mocks.setLastConversationId.mockResolvedValue(true);
   vi.stubGlobal('chrome', {
     storage: {
       local: {
@@ -194,10 +202,15 @@ describe('retryAssistant', () => {
     expect(nextAssistant?.id).toBe(posted.assistantMessageId);
     expect(nextAssistant?.id).not.toBe('a1');
     expect(nextAssistant?.status).toBe('streaming');
-    expect(mocks.saveConversation).toHaveBeenCalledTimes(1);
-    const saved = mocks.saveConversation.mock.calls[0]?.[0];
-    expect(saved?.messages.map((message) => message.id)).toEqual([
-      'u1',
+    expect(mocks.saveConversation).not.toHaveBeenCalled();
+    expect(mocks.patchConversation).toHaveBeenCalledTimes(1);
+    const [patchedId, patch] = mocks.patchConversation.mock.calls[0] as [
+      string,
+      { upsert?: AppMessage[]; removeIds?: string[] },
+    ];
+    expect(patchedId).toBe('chat-1');
+    expect(patch.removeIds).toEqual(['a1']);
+    expect(patch.upsert?.map((message) => message.id)).toEqual([
       posted.assistantMessageId,
     ]);
   });
@@ -222,6 +235,7 @@ describe('retryAssistant', () => {
 
     expect(mocks.chatPost).not.toHaveBeenCalled();
     expect(mocks.saveConversation).not.toHaveBeenCalled();
+    expect(mocks.patchConversation).not.toHaveBeenCalled();
   });
 });
 
@@ -258,8 +272,15 @@ describe('handleChatDisconnected', () => {
     expect(assistant?.status).toBe('error');
     expect(assistant?.error).toContain('连接已断开');
     expect(assistant?.content).toBe('部分回答');
-    expect(mocks.saveConversation).toHaveBeenCalledTimes(1);
-    expect(mocks.saveConversation.mock.calls[0]?.[0].id).toBe('chat-d');
+    expect(mocks.saveConversation).not.toHaveBeenCalled();
+    expect(mocks.patchConversation).toHaveBeenCalledTimes(1);
+    const [patchedId, patch] = mocks.patchConversation.mock.calls[0] as [
+      string,
+      { upsert?: AppMessage[] },
+    ];
+    expect(patchedId).toBe('chat-d');
+    expect(patch.upsert?.[0]?.status).toBe('error');
+    expect(patch.upsert?.[0]?.content).toBe('部分回答');
   });
 
   it('ignores disconnects while idle', async () => {
@@ -280,7 +301,7 @@ describe('init restore', () => {
         assistantMessage('a1', { status: 'streaming' }),
       ],
     };
-    mocks.storageGet.mockResolvedValue({ [LAST_CONVERSATION_KEY]: 'chat-r' });
+    mocks.getLastConversationId.mockResolvedValue('chat-r');
     mocks.listConversations.mockResolvedValue([
       { id: 'chat-r', title: '上次对话', createdAt: 1, updatedAt: 5 },
     ]);
@@ -292,12 +313,14 @@ describe('init restore', () => {
     expect(state.ready).toBe(true);
     expect(state.activeId).toBe('chat-r');
     expect(state.active?.id).toBe('chat-r');
-    expect(state.active?.messages[1]?.status).toBe('stopped');
+    // 后台中断的占位消息恢复为可重试的错误态。
+    expect(state.active?.messages[1]?.status).toBe('error');
+    expect(state.active?.messages[1]?.error).toBe('生成已中断');
     expect(mocks.getConversation).toHaveBeenCalledWith('chat-r');
   });
 
   it('skips restoring when restoreActive is false (options page)', async () => {
-    mocks.storageGet.mockResolvedValue({ [LAST_CONVERSATION_KEY]: 'chat-r' });
+    mocks.getLastConversationId.mockResolvedValue('chat-r');
     mocks.listConversations.mockResolvedValue([
       { id: 'chat-r', title: '上次对话', createdAt: 1, updatedAt: 5 },
     ]);
@@ -345,7 +368,7 @@ describe('init restore', () => {
   });
 
   it('clears a stale last conversation id', async () => {
-    mocks.storageGet.mockResolvedValue({ [LAST_CONVERSATION_KEY]: 'missing' });
+    mocks.getLastConversationId.mockResolvedValue('missing');
     mocks.listConversations.mockResolvedValue([
       { id: 'other', title: '其他', createdAt: 1, updatedAt: 5 },
     ]);
@@ -353,7 +376,7 @@ describe('init restore', () => {
     await useSidebarStore.getState().init();
 
     expect(useSidebarStore.getState().active).toBeNull();
-    expect(mocks.storageRemove).toHaveBeenCalledWith(LAST_CONVERSATION_KEY);
+    expect(mocks.setLastConversationId).toHaveBeenCalledWith(null);
   });
 });
 
@@ -470,6 +493,87 @@ describe('clearKey', () => {
     mocks.clearApiKey.mockRejectedValueOnce(new Error('后台不可用'));
     const result = await useSidebarStore.getState().clearKey();
     expect(result).toEqual({ ok: false, error: '后台不可用' });
+  });
+});
+
+describe('conversation persistence', () => {
+  it('appends new messages with a patch when continuing an existing conversation', async () => {
+    const active: ChatConversation = {
+      id: 'chat-c',
+      title: '继续对话',
+      createdAt: 1,
+      updatedAt: 2,
+      messages: [
+        { id: 'u1', role: 'user', content: '旧问题', blocks: [], createdAt: 1 },
+        assistantMessage('a1', { status: 'done', content: '旧回答' }),
+      ],
+    };
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      activeId: 'chat-c',
+      active,
+      conversations: [
+        { id: 'chat-c', title: '继续对话', createdAt: 1, updatedAt: 2 },
+      ],
+      draft: '新问题',
+    });
+
+    await useSidebarStore.getState().send();
+
+    expect(mocks.saveConversation).not.toHaveBeenCalled();
+    expect(mocks.patchConversation).toHaveBeenCalledTimes(1);
+    const [id, patch] = mocks.patchConversation.mock.calls[0] as [
+      string,
+      { upsert?: AppMessage[] },
+    ];
+    expect(id).toBe('chat-c');
+    expect(patch.upsert?.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+    ]);
+    expect(patch.upsert?.[0]?.content).toBe('新问题');
+  });
+
+  it('saves a brand new conversation in full', async () => {
+    useSidebarStore.setState({
+      settings: { ...mocks.settings },
+      draft: '第一句话',
+    });
+
+    await useSidebarStore.getState().send();
+
+    expect(mocks.saveConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.patchConversation).not.toHaveBeenCalled();
+  });
+
+  it('newChat clears an attached screenshot', () => {
+    useSidebarStore.setState({
+      screenshot: {
+        id: 'shot',
+        fileId: 'file',
+        dataUrl: 'data:image/jpeg;base64,AA==',
+        mediaType: 'image/jpeg',
+        name: 'screenshot.jpg',
+        createdAt: 1,
+      },
+    });
+
+    useSidebarStore.getState().newChat();
+
+    expect(useSidebarStore.getState().screenshot).toBeNull();
+  });
+});
+
+describe('captureScreenshot', () => {
+  it('opens the options page when permissions cannot be requested from content script', async () => {
+    useSidebarStore.setState({ settings: { ...mocks.settings } });
+
+    await useSidebarStore.getState().captureScreenshot();
+
+    expect(mocks.openOptionsPage).toHaveBeenCalledTimes(1);
+    expect(useSidebarStore.getState().toast).toContain('截图权限');
+    expect(mocks.captureScreenshot).not.toHaveBeenCalled();
+    expect(useSidebarStore.getState().screenshotLoading).toBe(false);
   });
 });
 

@@ -324,3 +324,23 @@ export type PendingSelection = {
   };
   createdAt: number;
 };
+
+/** content script 通过 RPC 保存/读取的浮窗几何与最大化状态。 */
+export type FloatingGeometryState = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type FloatingUiState = {
+  geometry?: Partial<FloatingGeometryState> | null;
+  maximized: boolean;
+  maximizedWidth?: number;
+};
+
+/** 按消息 ID 增量更新会话，避免多窗口整会话覆盖。 */
+export type ConversationPatch = {
+  upsert?: AppMessage[];
+  removeIds?: string[];
+};

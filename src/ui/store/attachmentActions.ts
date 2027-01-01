@@ -5,12 +5,12 @@ import type { SidebarState, StoreContext } from './types';
 
 type AttachmentActions = Pick<SidebarState, 'captureScreenshot' | 'removeScreenshot'>;
 
-async function ensureScreenshotPermission(): Promise<boolean> {
-  if (typeof chrome !== 'undefined' && chrome.permissions) {
-    return chrome.permissions.request({ origins: ['<all_urls>'] });
-  }
-  const result = await rpc.ensureScreenshotPermission();
-  return result.granted;
+/** 扩展页面（侧边栏/设置页）可直接申请权限；content script 不具备 permissions API。 */
+function canRequestPermissions(): boolean {
+  return (
+    typeof chrome !== 'undefined' &&
+    typeof chrome.permissions?.request === 'function'
+  );
 }
 
 export function createAttachmentActions({
@@ -28,7 +28,15 @@ export function createAttachmentActions({
       }
       set({ screenshotLoading: true });
       try {
-        const granted = await ensureScreenshotPermission();
+        if (!canRequestPermissions()) {
+          // 浮窗运行在 content script 中，Chrome 只允许扩展页面在用户手势中申请权限。
+          openSettingsPage(get);
+          get().showToast('请在设置页的“截图权限”中授权后重试');
+          return;
+        }
+        const granted = await chrome.permissions.request({
+          origins: ['<all_urls>'],
+        });
         if (!granted) {
           get().showToast(
             '需要授权截图访问才能使用截图提问，可在设置页的“截图权限”中授权'

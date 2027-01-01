@@ -4,7 +4,6 @@ import type {
   ChatConversation,
   ConversationSummary,
 } from '../../core/types';
-import { LAST_CONVERSATION_KEY } from '../../core/uiSettings';
 import type { SidebarState, StoreGet } from './types';
 
 export function makeTitle(text: string): string {
@@ -49,7 +48,8 @@ export function sanitizeConversation(conversation: ChatConversation): ChatConver
       ) {
         return {
           ...message,
-          status: 'stopped',
+          // 后台生成中断的占位消息标记为可重试的错误态。
+          status: 'error',
           error: message.error ?? '生成已中断',
         };
       }
@@ -60,9 +60,7 @@ export function sanitizeConversation(conversation: ChatConversation): ChatConver
 
 export async function readLastConversationId(): Promise<string | null> {
   try {
-    const stored = await chrome.storage.local.get(LAST_CONVERSATION_KEY);
-    const value = stored[LAST_CONVERSATION_KEY];
-    return typeof value === 'string' && value ? value : null;
+    return await rpc.getLastConversationId();
   } catch {
     return null;
   }
@@ -70,11 +68,7 @@ export async function readLastConversationId(): Promise<string | null> {
 
 export async function writeLastConversationId(id: string | null): Promise<void> {
   try {
-    if (id) {
-      await chrome.storage.local.set({ [LAST_CONVERSATION_KEY]: id });
-    } else {
-      await chrome.storage.local.remove(LAST_CONVERSATION_KEY);
-    }
+    await rpc.setLastConversationId(id);
   } catch {
     // 记住上次会话失败不影响会话本身
   }

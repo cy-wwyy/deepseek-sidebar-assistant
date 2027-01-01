@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readSse } from '../src/core/deepseek/sse';
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
@@ -43,5 +43,22 @@ describe('readSse', () => {
     expect(events).toEqual([
       { event: 'error', data: '{"error":{"message":"bad"}}' },
     ]);
+  });
+
+  it('cancels the underlying stream when iteration stops early', async () => {
+    const cancel = vi.fn(async () => undefined);
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: first\n\n'));
+        controller.enqueue(encoder.encode('data: second\n\n'));
+      },
+      cancel,
+    });
+    const iterator = readSse(stream);
+    const first = await iterator.next();
+    expect(first.value).toEqual({ event: 'message', data: 'first' });
+    await iterator.return(undefined);
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });

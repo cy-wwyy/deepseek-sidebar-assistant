@@ -4,7 +4,7 @@ import {
 } from '../../core/deepseek/accumulator';
 import { getTextFromBlocks } from '../../core/deepseek/request';
 import { createId } from '../../core/id';
-import { formatQuoteForApi } from '../../core/page';
+import { formatQuoteForApi, MAX_SELECTION_TEXT_CHARS } from '../../core/page';
 import * as rpc from '../../core/rpc';
 import type {
   AppMessage,
@@ -62,6 +62,9 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
     history: AppMessage[];
     settings: SettingsStatus;
     clearComposer?: boolean;
+    persist?:
+      | { mode: 'new' }
+      | { mode: 'existing'; upsert?: AppMessage[]; removeIds?: string[] };
   }): Promise<boolean> => {
     const state = get();
     if (state.streaming) return false;
@@ -104,10 +107,24 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       streamBlockIndex: {},
     });
     void writeLastConversationId(conversation.id);
+    const persist = input.persist ?? { mode: 'new' };
     try {
       // 先落库（user 消息 + assistant 占位）再发起流式请求，
       // 确保后台的终态快照总能找到目标会话与消息。
-      await rpc.saveConversation(conversation);
+      // 已有会话按消息增量补丁写入，避免其他窗口写入的历史被整对象覆盖。
+      if (persist.mode === 'existing') {
+        const patched = await rpc.patchConversation(conversation.id, {
+          upsert: [...(persist.upsert ?? []), assistantMessage],
+          ...(persist.removeIds && persist.removeIds.length > 0
+            ? { removeIds: persist.removeIds }
+            : {}),
+        });
+        if (!patched) {
+          await rpc.saveConversation(conversation);
+        }
+      } else {
+        await rpc.saveConversation(conversation);
+      }
     } catch (error) {
       get().showToast(
         error instanceof Error ? `保存对话失败：${error.message}` : '保存对话失败'
@@ -144,8 +161,20 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       });
       get().showToast('与扩展后台的连接失败，请刷新页面后重试');
       const latest = get().active;
-      if (latest) {
-        await rpc.saveConversation(latest).catch(() => undefined);
+      const failedAssistant = latest?.messages.find(
+        (message) => message.id === assistantMessage.id
+      );
+      if (latest && failedAssistant) {
+        try {
+          const patched = await rpc.patchConversation(latest.id, {
+            upsert: [failedAssistant],
+          });
+          if (!patched) {
+            await rpc.saveConversation(latest);
+          }
+        } catch {
+          // 扩展上下文失效时只能刷新页面
+        }
       }
       return false;
     }
@@ -192,8 +221,9 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       createdAt: now,
     };
 
+    const continuing = !input.newConversation && Boolean(state.active);
     let baseConversation: ChatConversation;
-    if (!input.newConversation && state.active) {
+    if (continuing && state.active) {
       baseConversation = {
         ...state.active,
         updatedAt: now,
@@ -214,6 +244,9 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       history: baseConversation.messages,
       settings: state.settings,
       clearComposer: input.clearComposer !== false,
+      persist: continuing
+        ? { mode: 'existing', upsert: [userMessage] }
+        : { mode: 'new' },
     });
   };
 
@@ -403,13 +436,23 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         streamBlockIndex: {},
       });
       get().showToast('与扩展后台的连接已断开，请重试');
-      // 兜底：若后台在流式过程中被终止而来不及写库，把内存里的部分内容保存回去。
+      // 兜底：若后台在流式过程中被终止而来不及写库，把内存里的部分内容补写回去。
       const latest = get().active;
       if (latest) {
-        try {
-          await rpc.saveConversation(latest);
-        } catch {
-          // 扩展上下文失效时只能刷新页面
+        const assistantIndex = getAssistantIndex(latest.messages);
+        const assistant =
+          assistantIndex >= 0 ? latest.messages[assistantIndex] : undefined;
+        if (assistant) {
+          try {
+            const patched = await rpc.patchConversation(latest.id, {
+              upsert: [assistant],
+            });
+            if (!patched) {
+              await rpc.saveConversation(latest);
+            }
+          } catch {
+            // 扩展上下文失效时只能刷新页面
+          }
         }
       }
       const queued = get().queuedPending;
@@ -465,6 +508,7 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
         conversation,
         history,
         settings: state.settings,
+        persist: { mode: 'existing', removeIds: [last.id] },
       });
     },
 
@@ -505,6 +549,12 @@ export function createChatActions({ set, get }: StoreContext): ChatActions {
       }
       const text = pending.text.trim();
       if (!text) return;
+      if (text.length > MAX_SELECTION_TEXT_CHARS) {
+        get().showToast(
+          `选中的文字过长（最多 ${MAX_SELECTION_TEXT_CHARS} 字），请分段后重试`
+        );
+        return;
+      }
 
       // 兼容旧版本遗留在 session storage 中的未知/翻译动作，直接忽略。
       const action: string = pending.action;

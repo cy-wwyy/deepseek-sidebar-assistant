@@ -58,6 +58,8 @@ async function readError(response: Response): Promise<DeepSeekRequestError> {
   return new DeepSeekRequestError(message, 'http', response.status);
 }
 
+const VERIFY_TIMEOUT_MS = 15000;
+
 export async function verifyApiKey(apiKey: string): Promise<void> {
   let response: Response;
   try {
@@ -67,8 +69,12 @@ export async function verifyApiKey(apiKey: string): Promise<void> {
         Authorization: `Bearer ${apiKey}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
     });
   } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new DeepSeekRequestError('连接测试超时，请检查网络后重试', 'network');
+    }
     throw new DeepSeekRequestError(
       error instanceof Error ? error.message : '网络请求失败',
       'network'

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createId } from '../core/id';
-import { getUiSettings, UI_SETTINGS_KEY, type UiSettings } from '../core/uiSettings';
+import { MAX_SELECTION_TEXT_CHARS } from '../core/page';
+import * as rpc from '../core/rpc';
+import type { UiSettings } from '../core/uiSettings';
 import type { PendingSelection, PendingSelectionAction } from '../core/types';
 import { FloatingIcon } from './FloatingIcon';
 import { FloatingWindow } from './FloatingWindow';
@@ -10,26 +12,23 @@ export function ContentOverlay() {
   const [uiSettings, setUiSettings] = useState<UiSettings | null>(null);
   const [windowOpen, setWindowOpen] = useState(false);
   const [pending, setPending] = useState<PendingSelection | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const previousMode = useRef<UiSettings['displayMode'] | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+
+  const showNotice = (message: string) => {
+    setNotice(message);
+    if (noticeTimer.current !== null) {
+      window.clearTimeout(noticeTimer.current);
+    }
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice(null);
+    }, 3200);
+  };
 
   useEffect(() => {
-    void getUiSettings()
-      .then((settings) => {
-        previousMode.current = settings.displayMode;
-        setUiSettings(settings);
-        if (settings.displayMode === 'floating' && !settings.floatingIcon) {
-          setWindowOpen(true);
-        }
-      })
-      .catch(() => undefined);
-
-    const onStorageChanged = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      areaName: string
-    ) => {
-      if (areaName !== 'local' || !changes[UI_SETTINGS_KEY]) return;
-      const next = changes[UI_SETTINGS_KEY].newValue as UiSettings | undefined;
-      if (!next) return;
+    const applyUiSettings = (next: UiSettings) => {
       const modeChanged = next.displayMode !== previousMode.current;
       previousMode.current = next.displayMode;
       setUiSettings(next);
@@ -44,17 +43,38 @@ export function ContentOverlay() {
         setWindowOpen(true);
       }
     };
-    chrome.storage.onChanged.addListener(onStorageChanged);
 
-    const onMessage = (message: { type?: string }) => {
+    // content script 不允许直接读取扩展存储，UI 设置通过 background RPC 获取。
+    void rpc
+      .getUiSettings()
+      .then((settings) => {
+        previousMode.current = settings.displayMode;
+        setUiSettings(settings);
+        if (settings.displayMode === 'floating' && !settings.floatingIcon) {
+          setWindowOpen(true);
+        }
+      })
+      .catch(() => undefined);
+
+    const onMessage = (message: {
+      type?: string;
+      settings?: UiSettings;
+    }) => {
       if (message?.type === 'floating:toggle') {
         setWindowOpen((open) => !open);
+        return;
+      }
+      if (message?.type === 'ui:settings-changed' && message.settings) {
+        applyUiSettings(message.settings);
       }
     };
     chrome.runtime.onMessage.addListener(onMessage);
     return () => {
-      chrome.storage.onChanged.removeListener(onStorageChanged);
       chrome.runtime.onMessage.removeListener(onMessage);
+      if (noticeTimer.current !== null) {
+        window.clearTimeout(noticeTimer.current);
+        noticeTimer.current = null;
+      }
     };
   }, []);
 
@@ -63,10 +83,30 @@ export function ContentOverlay() {
     text: string,
     page: { title: string; url: string }
   ) => {
+    if (!text.trim()) return;
+    if (text.length > MAX_SELECTION_TEXT_CHARS) {
+      showNotice(
+        `选中的文字过长（最多 ${MAX_SELECTION_TEXT_CHARS} 字），请分段后重试`
+      );
+      return;
+    }
     if (!uiSettings || uiSettings.displayMode === 'sidepanel') {
       void chrome.runtime
         .sendMessage({ type: 'selection:action', action, text, page })
-        .catch(() => undefined);
+        .then((response: unknown) => {
+          if (
+            response &&
+            typeof response === 'object' &&
+            'ok' in response &&
+            (response as { ok?: unknown }).ok === false
+          ) {
+            const error = (response as { error?: unknown }).error;
+            showNotice(
+              typeof error === 'string' && error ? error : '操作失败，请重试'
+            );
+          }
+        })
+        .catch((error: unknown) => showNotice(rpc.friendlyRpcError(error)));
       return;
     }
     setPending({
@@ -93,6 +133,11 @@ export function ContentOverlay() {
           contextChars: uiSettings.translateContextChars,
         }}
       />
+      {notice ? (
+        <div className="ds-toast" role="status">
+          {notice}
+        </div>
+      ) : null}
       {floating && uiSettings.floatingIcon && !windowOpen ? (
         <FloatingIcon onOpen={() => setWindowOpen(true)} />
       ) : null}

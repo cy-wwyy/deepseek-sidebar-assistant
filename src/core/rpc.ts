@@ -2,11 +2,15 @@ import type {
   ChatConversation,
   ChatPortMessage,
   ChatPortResponse,
+  ConversationPatch,
   ConversationSummary,
+  FloatingGeometryState,
+  FloatingUiState,
   PendingSelection,
   SettingsSavePatch,
   SettingsStatus,
 } from './types';
+import type { UiSettings } from './uiSettings';
 
 type RpcResponse<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -76,6 +80,13 @@ export function saveConversation(conversation: ChatConversation): Promise<boolea
   return sendRpc<boolean>({ type: 'conversations:save', conversation });
 }
 
+export function patchConversation(
+  id: string,
+  patch: ConversationPatch
+): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'conversations:patch', id, patch });
+}
+
 export function deleteConversation(id: string): Promise<boolean> {
   return sendRpc<boolean>({ type: 'conversations:delete', id });
 }
@@ -100,10 +111,42 @@ export function captureScreenshot(): Promise<{ dataUrl: string }> {
   return sendRpc<{ dataUrl: string }>({ type: 'screenshot:capture' });
 }
 
-export function ensureScreenshotPermission(): Promise<{ granted: boolean }> {
-  return sendRpc<{ granted: boolean }>({
-    type: 'screenshot:ensure-permission',
-  });
+export function getUiSettings(): Promise<UiSettings> {
+  return sendRpc<UiSettings>({ type: 'ui:get-settings' });
+}
+
+export function getFloatingState(): Promise<FloatingUiState> {
+  return sendRpc<FloatingUiState>({ type: 'floating:get' });
+}
+
+export function saveFloatingGeometry(
+  geometry: FloatingGeometryState
+): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'floating:save-geometry', geometry });
+}
+
+export function saveFloatingMaximized(maximized: boolean): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'floating:save-maximized', maximized });
+}
+
+export function saveMaximizedWidth(width: number): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'floating:save-maximized-width', width });
+}
+
+export function getFloatingIconPosition(): Promise<{ y?: number } | null> {
+  return sendRpc<{ y?: number } | null>({ type: 'floating-icon:get' });
+}
+
+export function saveFloatingIconPosition(y: number): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'floating-icon:save', y });
+}
+
+export function getLastConversationId(): Promise<string | null> {
+  return sendRpc<string | null>({ type: 'last-conversation:get' });
+}
+
+export function setLastConversationId(id: string | null): Promise<boolean> {
+  return sendRpc<boolean>({ type: 'last-conversation:set', id });
 }
 
 export function uploadScreenshot(
@@ -146,10 +189,19 @@ export function connectChatPort(
 
   return {
     post(message) {
+      if (!port) {
+        attach().postMessage(message);
+        return;
+      }
       try {
-        (port ?? attach()).postMessage(message);
+        port.postMessage(message);
       } catch {
+        // 当前端口已失效：主动通知一次断开，避免界面停在生成态；
+        // 旧端口稍后派发的 onDisconnect 因已被替换不会再重复通知。
         port = null;
+        if (!closing) {
+          onDisconnect?.();
+        }
         attach().postMessage(message);
       }
     },

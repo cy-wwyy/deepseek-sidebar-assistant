@@ -288,6 +288,16 @@
   }
 }
 
+.ds-float-window:focus {
+  outline: none;
+}
+
+.ds-float-window .ds-toast {
+  position: absolute;
+  bottom: 16px;
+  max-width: calc(100% - 32px);
+}
+
 .ds-float-window {
   position: fixed;
   z-index: 2147483640;

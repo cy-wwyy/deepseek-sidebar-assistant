@@ -8,6 +8,7 @@ import {
   isPageAccessGranted,
   notifyPageAccessChangeWith,
   permissionsAffectPageAccess,
+  resolvePageAccessWith,
   syncPageContentScriptWith,
   type PageAccessDeps,
 } from '../src/core/pageAccess';
@@ -50,7 +51,33 @@ describe('page access permissions', () => {
     expect(
       permissionsAffectPageAccess({ origins: ['https://api.deepseek.com/*'] })
     ).toBe(false);
+    expect(
+      permissionsAffectPageAccess({ origins: ['https://example.com/*'] })
+    ).toBe(true);
     expect(permissionsAffectPageAccess({})).toBe(false);
+  });
+
+  it('recognizes specific-site permissions and builds matching script matches', async () => {
+    const resolve = await resolvePageAccessWith({
+      contains: vi.fn(async () => false),
+      getAllOrigins: vi.fn(async () => [
+        'https://api.deepseek.com/*',
+        'https://example.com/*',
+        'http://localhost:3000/*',
+      ]),
+    });
+    expect(resolve).toEqual({
+      granted: true,
+      matches: ['https://example.com/*', 'http://localhost:3000/*'],
+    });
+  });
+
+  it('does not treat the required API host permission as page access', async () => {
+    const resolve = await resolvePageAccessWith({
+      contains: vi.fn(async () => false),
+      getAllOrigins: vi.fn(async () => ['https://api.deepseek.com/*']),
+    });
+    expect(resolve).toEqual({ granted: false, matches: [] });
   });
 });
 
@@ -81,6 +108,19 @@ describe('syncPageContentScriptWith', () => {
       granted: false,
       registered: false,
     });
+  });
+
+  it('registers only specific-site matches when user granted selected sites', async () => {
+    const deps = makeDeps({
+      contains: vi.fn(async () => false),
+      getAllOrigins: vi.fn(async () => ['https://example.com/*']),
+    });
+    const result = await syncPageContentScriptWith(deps);
+
+    expect(result.granted).toBe(true);
+    expect(deps.register).toHaveBeenCalledWith(
+      buildContentScript(['https://example.com/*'])
+    );
   });
 
   it('registers a manifest-independent content script on first grant', async () => {

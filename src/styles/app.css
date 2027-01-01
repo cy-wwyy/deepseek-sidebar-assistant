@@ -284,6 +284,15 @@ a {
   scrollbar-gutter: stable;
 }
 
+.ds-messages:focus {
+  outline: none;
+}
+
+.ds-messages:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: -2px;
+}
+
 .ds-follow-button {
   position: absolute;
   left: 50%;

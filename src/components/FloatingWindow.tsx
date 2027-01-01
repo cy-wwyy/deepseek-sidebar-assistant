@@ -4,11 +4,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import {
-  FLOATING_GEOMETRY_KEY,
-  FLOATING_MAXIMIZED_KEY,
-  MAXIMIZED_WIDTH_KEY,
-} from '../core/uiSettings';
+import * as rpc from '../core/rpc';
 import type { PendingSelection } from '../core/types';
 import {
   clampFloatingGeometry,
@@ -75,12 +71,25 @@ export function FloatingWindow({
 
   useEffect(() => {
     if (!open) return;
+    rootRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
     let cancelled = false;
-    void chrome.storage.local
-      .get([FLOATING_GEOMETRY_KEY, FLOATING_MAXIMIZED_KEY, MAXIMIZED_WIDTH_KEY])
+    void rpc
+      .getFloatingState()
       .then((stored) => {
         if (cancelled) return;
-        const savedGeometry = stored[FLOATING_GEOMETRY_KEY] as
+        const savedGeometry = stored.geometry as
           | Partial<FloatingGeometry>
           | undefined;
         if (savedGeometry) {
@@ -95,12 +104,11 @@ export function FloatingWindow({
             )
           );
         }
-        setMaximized(stored[FLOATING_MAXIMIZED_KEY] === true);
-        const savedWidth = stored[MAXIMIZED_WIDTH_KEY];
+        setMaximized(stored.maximized);
         setMaximizedWidth(
           clampMaximizedWidth(
-            typeof savedWidth === 'number'
-              ? savedWidth
+            typeof stored.maximizedWidth === 'number'
+              ? stored.maximizedWidth
               : defaultMaximizedWidth(window.innerWidth),
             window.innerWidth
           )
@@ -135,23 +143,17 @@ export function FloatingWindow({
   if (!open) return null;
 
   const persist = (value: FloatingGeometry) => {
-    void chrome.storage.local
-      .set({ [FLOATING_GEOMETRY_KEY]: value })
-      .catch(() => undefined);
+    void rpc.saveFloatingGeometry(value).catch(() => undefined);
   };
 
   const persistMaximizedWidth = (value: number) => {
-    void chrome.storage.local
-      .set({ [MAXIMIZED_WIDTH_KEY]: value })
-      .catch(() => undefined);
+    void rpc.saveMaximizedWidth(value).catch(() => undefined);
   };
 
   const toggleMaximized = () => {
     const next = !maximized;
     setMaximized(next);
-    void chrome.storage.local
-      .set({ [FLOATING_MAXIMIZED_KEY]: next })
-      .catch(() => undefined);
+    void rpc.saveFloatingMaximized(next).catch(() => undefined);
   };
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -285,6 +287,7 @@ export function FloatingWindow({
       onPointerDown={maximized ? undefined : beginDrag}
       role="dialog"
       aria-label={maximized ? 'DeepSeek 贴边侧栏' : 'DeepSeek 对话浮窗'}
+      tabIndex={-1}
     >
       <div className="ds-float-body">
         <SidebarApp

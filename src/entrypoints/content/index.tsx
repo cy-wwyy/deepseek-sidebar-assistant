@@ -1,5 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { ContentOverlay } from '../../components/ContentOverlay';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { PageSearchValidationError } from '../../core/page';
 import {
   extractPageFromDocument,
   searchPageFromDocument,
@@ -70,6 +72,9 @@ export default defineContentScript({
           sendResponse({
             ok: false,
             error: error instanceof Error ? error.message : '页内搜索失败',
+            ...(error instanceof PageSearchValidationError
+              ? { code: 'validation' }
+              : {}),
           });
         }
         return false;
@@ -111,7 +116,11 @@ export default defineContentScript({
       anchor: 'body',
       onMount(container) {
         const root = createRoot(container);
-        root.render(<ContentOverlay />);
+        root.render(
+          <ErrorBoundary>
+            <ContentOverlay />
+          </ErrorBoundary>
+        );
         return root;
       },
       onRemove(root) {

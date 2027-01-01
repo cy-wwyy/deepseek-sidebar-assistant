@@ -66,6 +66,13 @@ export async function* readSse(
       yield tail;
     }
   } finally {
+    // 提前结束（例如收到 message_stop 或业务报错）时取消底层响应流，
+    // 避免连接与解码缓冲一直保留到服务端关闭。
+    try {
+      await reader.cancel();
+    } catch {
+      // 流已关闭或取消失败，忽略
+    }
     reader.releaseLock();
   }
 }

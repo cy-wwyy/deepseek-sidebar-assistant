@@ -12,6 +12,8 @@ import type {
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../core/types';
+import { copyText } from '../lib/clipboard';
+import { safeHostname, safeHttpUrl } from '../lib/url';
 import { Markdown } from './Markdown';
 import {
   IconCheck,
@@ -191,23 +193,39 @@ function SearchResultBlock({ block }: { block: WebSearchToolResultBlock }) {
         <IconChevronDown size={12} className="ds-summary-chevron" />
       </summary>
       <div className="ds-web-results">
-        {results.map((result, index) => (
-          <a
-            key={`${result.url}-${index}`}
-            className="ds-web-result"
-            href={result.url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <span className="ds-web-result-site">
-              {result.site_name || result.title || new URL(result.url).hostname}
-            </span>
-            <span className="ds-web-result-title">{result.title}</span>
-            {result.snippet ? (
-              <span className="ds-web-result-snippet">{result.snippet}</span>
-            ) : null}
-          </a>
-        ))}
+        {results.map((result, index) => {
+          const href = safeHttpUrl(result.url);
+          const key = `${result.url}-${index}`;
+          const content = (
+            <>
+              <span className="ds-web-result-site">
+                {result.site_name ||
+                  result.title ||
+                  safeHostname(result.url) ||
+                  result.url}
+              </span>
+              <span className="ds-web-result-title">{result.title}</span>
+              {result.snippet ? (
+                <span className="ds-web-result-snippet">{result.snippet}</span>
+              ) : null}
+            </>
+          );
+          return href ? (
+            <a
+              key={key}
+              className="ds-web-result"
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {content}
+            </a>
+          ) : (
+            <div key={key} className="ds-web-result">
+              {content}
+            </div>
+          );
+        })}
       </div>
     </details>
   );
@@ -215,6 +233,7 @@ function SearchResultBlock({ block }: { block: WebSearchToolResultBlock }) {
 
 function FetchResultBlock({ block }: { block: WebFetchToolResultBlock }) {
   const info = getFetchInfo(block);
+  const href = safeHttpUrl(info.url);
   return (
     <div className="ds-tool-result">
       <div className="ds-tool-result-head">
@@ -224,12 +243,12 @@ function FetchResultBlock({ block }: { block: WebFetchToolResultBlock }) {
         ) : (
           <>
             <span>已阅读</span>
-            {info.url ? (
-              <a href={info.url} target="_blank" rel="noreferrer">
+            {href ? (
+              <a href={href} target="_blank" rel="noreferrer">
                 {info.title || info.url}
               </a>
             ) : (
-              <span>{info.title || '网页'}</span>
+              <span>{info.title || info.url || '网页'}</span>
             )}
           </>
         )}
@@ -304,20 +323,10 @@ function SourceList({ citations }: { citations: Citation[] }) {
       <div className="ds-citations-title">来源</div>
       <div className="ds-citations-list">
         {citations.map((citation, index) => {
-          let hostname = '';
-          try {
-            hostname = new URL(citation.url).hostname;
-          } catch {
-            hostname = citation.url;
-          }
-          return (
-            <a
-              key={citation.url}
-              className="ds-citation"
-              href={citation.url}
-              target="_blank"
-              rel="noreferrer"
-            >
+          const hostname = safeHostname(citation.url) || citation.url;
+          const href = safeHttpUrl(citation.url);
+          const content = (
+            <>
               <span className="ds-citation-index">{index + 1}</span>
               <span className="ds-citation-text">
                 <span className="ds-citation-title">
@@ -325,7 +334,22 @@ function SourceList({ citations }: { citations: Citation[] }) {
                 </span>
                 <span className="ds-citation-host">{hostname}</span>
               </span>
+            </>
+          );
+          return href ? (
+            <a
+              key={`${citation.url}-${index}`}
+              className="ds-citation"
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {content}
             </a>
+          ) : (
+            <div key={`${citation.url}-${index}`} className="ds-citation">
+              {content}
+            </div>
           );
         })}
       </div>
@@ -351,7 +375,9 @@ function AssistantActions({ message }: { message: AppMessage }) {
         className="ds-icon-button ds-copy-button"
         title={copied ? '已复制' : '复制'}
         onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => setCopied(true));
+          void copyText(text).then((ok) => {
+            if (ok) setCopied(true);
+          });
         }}
       >
         {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}

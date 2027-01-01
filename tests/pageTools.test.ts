@@ -3,6 +3,7 @@ import {
   extractPageFromTab,
   getPageSearchOptions,
   getPageToolOptions,
+  parseToolInput,
   searchPageFromTab,
 } from '../src/background/pageTools';
 import { MAX_PAGE_CHARS } from '../src/core/page';
@@ -18,6 +19,10 @@ describe('page tool option parsing', () => {
       limit: MAX_PAGE_CHARS,
     });
     expect(getPageToolOptions({ offset: '40000' })).toEqual({
+      offset: 40000,
+      limit: MAX_PAGE_CHARS,
+    });
+    expect(getPageToolOptions({ offset: 'not-a-number' })).toEqual({
       offset: 0,
       limit: MAX_PAGE_CHARS,
     });
@@ -51,7 +56,20 @@ describe('page tool option parsing', () => {
     });
     expect(getPageSearchOptions({ query: 'x', max_results: '5' })).toEqual({
       query: 'x',
+      maxResults: 5,
     });
+  });
+
+  it('only accepts plain JSON objects as tool input', () => {
+    expect(parseToolInput({ offset: 1 }, '')).toEqual({ offset: 1 });
+    expect(parseToolInput({ offset: 1 }, '{"offset":20}')).toEqual({
+      offset: 20,
+    });
+    expect(parseToolInput({ offset: 1 }, '"text"')).toEqual({ offset: 1 });
+    expect(parseToolInput({ offset: 1 }, '[1,2]')).toEqual({ offset: 1 });
+    expect(parseToolInput({ offset: 1 }, '{broken')).toEqual({ offset: 1 });
+    expect(parseToolInput('bad', '{"query":"a"}')).toEqual({ query: 'a' });
+    expect(parseToolInput(null, '')).toEqual({});
   });
 });
 
@@ -103,6 +121,7 @@ describe('page access checks', () => {
         sendMessage: vi.fn(async () => ({
           ok: false,
           error: '搜索词不能为空',
+          code: 'validation',
         })),
         get: vi.fn(),
       },

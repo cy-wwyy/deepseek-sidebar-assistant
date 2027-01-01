@@ -43,6 +43,10 @@ export function SidebarApp({
   }, [init, surface]);
 
   useEffect(() => {
+    // 扩展页面（侧边栏）可以直接监听 storage；浮窗运行在 content script 中，
+    // 无法读取 storage.local，改由 background 广播公开设置变更。
+    const isExtensionPage =
+      typeof location !== 'undefined' && location.protocol === 'chrome-extension:';
     const onStorageChanged = (
       changes: Record<string, chrome.storage.StorageChange>,
       areaName: string
@@ -51,8 +55,21 @@ export function SidebarApp({
       if (!changes[UI_SETTINGS_KEY] && !changes[SETTINGS_KEY]) return;
       void refreshSettings();
     };
-    chrome.storage.onChanged.addListener(onStorageChanged);
-    return () => chrome.storage.onChanged.removeListener(onStorageChanged);
+    if (isExtensionPage) {
+      chrome.storage.onChanged.addListener(onStorageChanged);
+    }
+    const onMessage = (message: { type?: string }) => {
+      if (message?.type === 'settings:status-changed') {
+        void refreshSettings();
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    return () => {
+      if (isExtensionPage) {
+        chrome.storage.onChanged.removeListener(onStorageChanged);
+      }
+      chrome.runtime.onMessage.removeListener(onMessage);
+    };
   }, [refreshSettings]);
 
   useEffect(() => {

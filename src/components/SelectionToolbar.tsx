@@ -6,6 +6,7 @@ import type {
   TranslatePortResponse,
 } from '../core/types';
 import { DEFAULT_TRANSLATE_CONTEXT_CHARS } from '../core/uiSettings';
+import { copyText } from '../lib/clipboard';
 import { extractSelectionContext } from '../lib/selectionContext';
 import {
   IconCheck,
@@ -16,7 +17,6 @@ import {
   IconSparkle,
 } from './icons';
 
-const HOST_TAG = 'deepseek-selection-host';
 /** 工具条 + 译文卡片的最大宽度，用于在视口内水平居中/夹紧。 */
 const ANCHOR_WIDTH = 420;
 const TOOLBAR_HEIGHT = 42;
@@ -26,12 +26,14 @@ const MIN_PANEL_HEIGHT = 120;
 const MAX_PANEL_HEIGHT = 320;
 
 function isInsideToolbar(event: Event): boolean {
+  // 工具条、浮窗与悬浮图标共用同一个 Shadow DOM host，不能按 host 标签判断；
+  // 只认工具条根节点上的标记属性。
   return event
     .composedPath()
     .some(
       (node) =>
         node instanceof HTMLElement &&
-        node.tagName.toLowerCase() === HOST_TAG
+        node.hasAttribute('data-ds-selection-ui')
     );
 }
 
@@ -150,6 +152,21 @@ export function SelectionToolbar({
   };
 
   useEffect(() => {
+    if (!enabled) {
+      // 关闭划词工具条时立即收起已有工具条/译文卡片并清理监听。
+      requestSeq.current += 1;
+      closePort();
+      setVisible(false);
+      setTranslation(null);
+      rangeRef.current = null;
+      if (copiedTimer.current !== null) {
+        window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = null;
+      }
+      setCopied(false);
+      return;
+    }
+
     const clearCopied = () => {
       if (copiedTimer.current !== null) {
         window.clearTimeout(copiedTimer.current);
@@ -168,9 +185,7 @@ export function SelectionToolbar({
       clearCopied();
     };
 
-    const onMouseUp = (event: MouseEvent) => {
-      if (isInsideToolbar(event)) return;
-
+    const scheduleShow = () => {
       window.requestAnimationFrame(() => {
         const current = window.getSelection();
         if (!current || current.rangeCount === 0 || current.isCollapsed) {
@@ -218,6 +233,19 @@ export function SelectionToolbar({
       });
     };
 
+    const onMouseUp = (event: MouseEvent) => {
+      if (isInsideToolbar(event)) return;
+      scheduleShow();
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (isInsideToolbar(event)) return;
+      const selectAll =
+        (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a';
+      if (event.key !== 'Shift' && !selectAll) return;
+      scheduleShow();
+    };
+
     const onMouseDown = (event: MouseEvent) => {
       if (isInsideToolbar(event)) return;
       hide();
@@ -231,12 +259,14 @@ export function SelectionToolbar({
 
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('mousedown', onMouseDown, true);
+    document.addEventListener('keyup', onKeyUp, true);
     document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('scroll', onViewportChange, true);
     window.addEventListener('resize', onViewportChange);
     return () => {
       document.removeEventListener('mouseup', onMouseUp, true);
       document.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('resize', onViewportChange);
@@ -245,7 +275,7 @@ export function SelectionToolbar({
       }
       closePort();
     };
-  }, []);
+  }, [enabled]);
 
   const translate = () => {
     if (
@@ -397,7 +427,7 @@ export function SelectionToolbar({
     setTranslation(null);
     rangeRef.current = null;
     if (action === 'copy') {
-      copyText(text);
+      void copyText(text);
     } else {
       // 划词翻译已改为页面内显示，其余动作交给外层（侧边栏或浮窗）处理。
       onAction(action, text, { title: document.title, url: location.href });
@@ -407,15 +437,17 @@ export function SelectionToolbar({
 
   const copyTranslation = () => {
     if (translation?.status !== 'done') return;
-    copyText(translation.text);
-    setCopied(true);
-    if (copiedTimer.current !== null) {
-      window.clearTimeout(copiedTimer.current);
-    }
-    copiedTimer.current = window.setTimeout(() => {
-      copiedTimer.current = null;
-      setCopied(false);
-    }, 1500);
+    void copyText(translation.text).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (copiedTimer.current !== null) {
+        window.clearTimeout(copiedTimer.current);
+      }
+      copiedTimer.current = window.setTimeout(() => {
+        copiedTimer.current = null;
+        setCopied(false);
+      }, 1500);
+    });
   };
 
   const closeTranslation = () => {
@@ -434,6 +466,7 @@ export function SelectionToolbar({
   return (
     <div
       className="dst-root"
+      data-ds-selection-ui=""
       style={layout.style}
       onMouseDown={(event) => event.stopPropagation()}
     >
@@ -553,27 +586,3 @@ export function SelectionToolbar({
   );
 }
 
-function copyText(text: string): void {
-  if (navigator.clipboard?.writeText) {
-    void navigator.clipboard
-      .writeText(text)
-      .catch(() => copyWithTextarea(text));
-  } else {
-    copyWithTextarea(text);
-  }
-}
-
-function copyWithTextarea(text: string): void {
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  textarea.style.pointerEvents = 'none';
-  document.body.append(textarea);
-  textarea.select();
-  try {
-    document.execCommand('copy');
-  } finally {
-    textarea.remove();
-  }
-}

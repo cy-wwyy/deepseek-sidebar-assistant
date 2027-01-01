@@ -1,9 +1,12 @@
 import { createSerialQueue } from './serialQueue';
+import { DEEPSEEK_ORIGIN } from './types';
 
 export const PAGE_ORIGINS = ['http://*/*', 'https://*/*'];
 export const ALL_URLS_ORIGIN = '<all_urls>';
 export const CONTENT_SCRIPT_ID = 'deepseek-page-assistant';
 export const CONTENT_SCRIPT_FILE = 'content-scripts/content.js';
+
+const REQUIRED_API_ORIGIN = `${DEEPSEEK_ORIGIN}/*`;
 
 type PageContentScript = {
   id: string;
@@ -28,7 +31,50 @@ export type PageAccessDeps = {
   unregister: (ids: string[]) => Promise<void>;
   queryTabs: () => Promise<Array<{ id?: number; url?: string }>>;
   executeScript: (tabId: number, files: string[]) => Promise<void>;
+  /** 可选：读取 getAll() 返回的全部 origin，用于识别“仅特定站点”的授权。 */
+  getAllOrigins?: () => Promise<string[]>;
 };
+
+function isPageOriginPattern(origin: string): boolean {
+  return (
+    /^https?:\/\//i.test(origin) &&
+    origin !== REQUIRED_API_ORIGIN &&
+    origin !== 'http://*/*' &&
+    origin !== 'https://*/*' &&
+    !origin.includes('://*')
+  );
+}
+
+/** 仅特定站点的授权（如 https://example.com/*）。 */
+function specificHttpOrigins(origins: string[]): string[] {
+  return origins.filter(isPageOriginPattern);
+}
+
+export type PageAccessResolution = {
+  granted: boolean;
+  /** 应注册到动态 content script 的 matches。 */
+  matches: string[];
+};
+
+/**
+ * 解析页面访问权限：支持全部 http/https、<all_urls>，以及用户通过浏览器
+ * “站点访问”设置仅授权的特定 http/https 站点。
+ */
+export async function resolvePageAccessWith(
+  deps: Pick<PageAccessDeps, 'contains' | 'getAllOrigins'>
+): Promise<PageAccessResolution> {
+  if (await isPageAccessGranted(deps.contains)) {
+    return { granted: true, matches: [...PAGE_ORIGINS] };
+  }
+  if (!deps.getAllOrigins) {
+    return { granted: false, matches: [] };
+  }
+  const origins = await deps.getAllOrigins().catch(() => [] as string[]);
+  const specific = specificHttpOrigins(origins);
+  return specific.length > 0
+    ? { granted: true, matches: specific }
+    : { granted: false, matches: [] };
+}
 
 type PageAccessNotifyDeps = {
   queryTabs: () => Promise<Array<{ id?: number; url?: string }>>;
@@ -55,7 +101,8 @@ export function permissionsAffectPageAccess(permissions: {
       origin === ALL_URLS_ORIGIN ||
       origin === '*://*/*' ||
       origin === 'http://*/*' ||
-      origin === 'https://*/*'
+      origin === 'https://*/*' ||
+      isPageOriginPattern(origin)
   );
 }
 
@@ -69,10 +116,12 @@ export function isPageAccessGranted(
   ]).then(([page, all]) => page || all);
 }
 
-export function buildContentScript(): PageContentScript {
+export function buildContentScript(
+  matches: string[] = PAGE_ORIGINS
+): PageContentScript {
   return {
     id: CONTENT_SCRIPT_ID,
-    matches: [...PAGE_ORIGINS],
+    matches: [...matches],
     js: [CONTENT_SCRIPT_FILE],
     runAt: 'document_idle',
     persistAcrossSessions: true,
@@ -87,8 +136,8 @@ export async function syncPageContentScriptWith(
   deps: PageAccessDeps,
   options: { injectOpenTabs?: boolean; script?: PageContentScript } = {}
 ): Promise<PageAccessSyncResult> {
-  const granted = await isPageAccessGranted(deps.contains);
-  if (!granted) {
+  const access = await resolvePageAccessWith(deps);
+  if (!access.granted) {
     try {
       await deps.unregister([CONTENT_SCRIPT_ID]);
     } catch {
@@ -102,7 +151,7 @@ export async function syncPageContentScriptWith(
     };
   }
 
-  const script = options.script ?? buildContentScript();
+  const script = options.script ?? buildContentScript(access.matches);
   let registered = false;
   try {
     const existing = await deps.getRegistered([CONTENT_SCRIPT_ID]);
@@ -157,6 +206,8 @@ function getChromePageAccessDeps(): PageAccessDeps {
       chrome.scripting
         .executeScript({ target: { tabId }, files })
         .then(() => undefined),
+    getAllOrigins: async () =>
+      (await chrome.permissions.getAll()).origins ?? [],
   };
 }
 
@@ -208,7 +259,11 @@ export function notifyPageAccessChange(granted: boolean): Promise<number> {
 }
 
 export function hasPageAccess(): Promise<boolean> {
-  return isPageAccessGranted((origins) =>
-    chrome.permissions.contains({ origins })
-  );
+  return resolvePageAccessWith({
+    contains: (origins) => chrome.permissions.contains({ origins }),
+    getAllOrigins: async () =>
+      (await chrome.permissions.getAll()).origins ?? [],
+  })
+    .then((access) => access.granted)
+    .catch(() => false);
 }

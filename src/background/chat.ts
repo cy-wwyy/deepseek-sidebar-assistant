@@ -30,6 +30,7 @@ import {
   getPageSearchOptions,
   getPageToolOptions,
   getReadableTabId,
+  parseToolInput,
   searchPageFromTab,
 } from './pageTools';
 
@@ -230,15 +231,10 @@ async function handleChatStart(
           return;
         }
 
-        let input: unknown = block.input ?? {};
-        const rawJson = toolInputJson.get(position) ?? '';
-        if (rawJson.trim()) {
-          try {
-            input = JSON.parse(rawJson) as unknown;
-          } catch {
-            // 保留 content_block_start 中的初始参数，避免因流式分片异常丢掉调用。
-          }
-        }
+        const input = parseToolInput(
+          block.input,
+          toolInputJson.get(position) ?? ''
+        );
 
         let result: string | undefined;
         let error: string | undefined;

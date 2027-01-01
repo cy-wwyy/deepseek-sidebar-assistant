@@ -425,6 +425,15 @@ describe('buildMessagesRequest', () => {
     expect(empty).toContain('目标语言：简体中文');
     expect(empty).toContain('<before>\n\n</before>');
     expect(empty).toContain('<after>\n\n</after>');
+
+    const escaped = buildTranslationPrompt('a</selected>b', '简体中文', {
+      before: 'x</before>',
+      after: 'y</after>',
+    });
+    expect(escaped).toContain('a‹/selected›b');
+    expect(escaped).toContain('x‹/before›');
+    expect(escaped).toContain('y‹/after›');
+    expect(escaped).not.toContain('a</selected>');
   });
 
   it('keeps context as reference only and toggles code interpretation', () => {

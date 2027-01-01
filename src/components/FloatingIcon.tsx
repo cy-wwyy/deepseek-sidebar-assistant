@@ -5,7 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { FLOATING_ICON_KEY } from '../core/uiSettings';
+import * as rpc from '../core/rpc';
 
 const ICON_SIZE = 48;
 const ICON_EDGE = 8;
@@ -45,13 +45,10 @@ export function FloatingIcon({ onOpen }: { onOpen: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
-    void chrome.storage.local
-      .get(FLOATING_ICON_KEY)
-      .then((stored) => {
+    void rpc
+      .getFloatingIconPosition()
+      .then((saved) => {
         if (cancelled) return;
-        const saved = stored[FLOATING_ICON_KEY] as
-          | { y?: unknown }
-          | undefined;
         if (saved && typeof saved.y === 'number' && Number.isFinite(saved.y)) {
           const next = clampPoint({ y: saved.y });
           pointRef.current = next;
@@ -102,8 +99,8 @@ export function FloatingIcon({ onOpen }: { onOpen: () => void }) {
     const onUp = () => {
       detach();
       if (moved) {
-        void chrome.storage.local
-          .set({ [FLOATING_ICON_KEY]: { y: pointRef.current.y } })
+        void rpc
+          .saveFloatingIconPosition(pointRef.current.y)
           .catch(() => undefined);
       } else {
         onOpen();

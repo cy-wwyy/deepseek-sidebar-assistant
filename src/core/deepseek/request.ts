@@ -370,6 +370,10 @@ export type TranslationContext = {
   after?: string;
 };
 
+function escapePromptTag(text: string, tag: string): string {
+  return text.split(`</${tag}>`).join(`‹/${tag}›`);
+}
+
 export function buildTranslationPrompt(
   text: string,
   targetLanguage: string,
@@ -380,15 +384,15 @@ export function buildTranslationPrompt(
     `目标语言：${target}`,
     '',
     '<before>',
-    context.before?.trim() ?? '',
+    escapePromptTag(context.before?.trim() ?? '', 'before'),
     '</before>',
     '',
     '<selected>',
-    text,
+    escapePromptTag(text, 'selected'),
     '</selected>',
     '',
     '<after>',
-    context.after?.trim() ?? '',
+    escapePromptTag(context.after?.trim() ?? '', 'after'),
     '</after>',
     '',
     '请只输出 <selected> 内内容的处理结果。',

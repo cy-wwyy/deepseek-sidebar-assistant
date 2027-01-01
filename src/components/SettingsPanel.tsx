@@ -92,7 +92,11 @@ export function SettingsPanel() {
 
   const handleSave = async () => {
     if (!apiKey.trim()) {
-      setFeedback({ kind: 'error', text: '请输入 DeepSeek API Key' });
+      if (configured) {
+        setFeedback({ kind: 'ok', text: '未输入新的 API Key，保持不变' });
+      } else {
+        setFeedback({ kind: 'error', text: '请输入 DeepSeek API Key' });
+      }
       return;
     }
     setBusy('save');
@@ -137,6 +141,13 @@ export function SettingsPanel() {
   };
 
   const handleSaveContextChars = async () => {
+    if (!contextCharsInput.trim()) {
+      setFeedback({
+        kind: 'error',
+        text: `请输入 ${MIN_TRANSLATE_CONTEXT_CHARS}–${MAX_TRANSLATE_CONTEXT_CHARS} 之间的数字`,
+      });
+      return;
+    }
     const parsed = Number(contextCharsInput);
     if (!Number.isFinite(parsed)) {
       setFeedback({

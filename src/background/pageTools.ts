@@ -1,6 +1,7 @@
 import {
   MAX_PAGE_CHARS,
   MAX_PAGE_SEARCH_RESULTS,
+  PageSearchValidationError,
   type PageSearchOptions,
   type PageSearchToolResult,
   type PageSliceOptions,
@@ -60,10 +61,13 @@ async function sendPageSearch(
       : {}),
   })) as
     | { ok: true; data: PageSearchToolResult }
-    | { ok: false; error?: string }
+    | { ok: false; error?: string; code?: string }
     | undefined;
 
   if (!response?.ok) {
+    if (response?.code === 'validation') {
+      throw new PageSearchValidationError(response.error || '搜索词无效');
+    }
     throw new Error(response?.error || '页内搜索失败');
   }
   return response.data;
@@ -77,8 +81,7 @@ export async function searchPageFromTab(
   try {
     return await sendPageSearch(tabId, options);
   } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    if (message === '搜索词不能为空' || message.startsWith('搜索词不能超过')) {
+    if (error instanceof PageSearchValidationError) {
       throw error;
     }
     await requirePageAccess();
@@ -115,36 +118,56 @@ export async function getReadableTabId(port: chrome.runtime.Port): Promise<numbe
   return tabId;
 }
 
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 解析模型给出的工具参数，只接受普通 JSON 对象，避免非对象输入污染历史。 */
+export function parseToolInput(
+  initial: unknown,
+  rawJson: string
+): Record<string, unknown> {
+  let input: Record<string, unknown> = isPlainObject(initial) ? initial : {};
+  if (rawJson.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      if (isPlainObject(parsed)) {
+        input = parsed;
+      }
+    } catch {
+      // 保留 content_block_start 中的初始参数，避免因流式分片异常丢掉调用。
+    }
+  }
+  return input;
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 export function getPageToolOptions(input: unknown): PageSliceOptions {
-  const record =
-    typeof input === 'object' && input !== null
-      ? (input as Record<string, unknown>)
-      : {};
-  const rawOffset = typeof record.offset === 'number' ? record.offset : 0;
-  const rawLimit = typeof record.limit === 'number' ? record.limit : MAX_PAGE_CHARS;
-  const offset = Number.isFinite(rawOffset)
-    ? Math.max(0, Math.floor(rawOffset))
-    : 0;
-  const limit = Number.isFinite(rawLimit)
-    ? Math.min(MAX_PAGE_CHARS, Math.max(1, Math.floor(rawLimit)))
-    : MAX_PAGE_CHARS;
+  const record = isPlainObject(input) ? input : {};
+  const rawOffset = toFiniteNumber(record.offset) ?? 0;
+  const rawLimit = toFiniteNumber(record.limit) ?? MAX_PAGE_CHARS;
+  const offset = Math.max(0, Math.floor(rawOffset));
+  const limit = Math.min(MAX_PAGE_CHARS, Math.max(1, Math.floor(rawLimit)));
   return { offset, limit };
 }
 
 export function getPageSearchOptions(input: unknown): PageSearchOptions {
-  const record =
-    typeof input === 'object' && input !== null
-      ? (input as Record<string, unknown>)
-      : {};
+  const record = isPlainObject(input) ? input : {};
   const query = typeof record.query === 'string' ? record.query : '';
   const rawMax =
-    typeof record.max_results === 'number'
-      ? record.max_results
-      : typeof record.maxResults === 'number'
-        ? record.maxResults
-        : undefined;
+    toFiniteNumber(record.max_results) ?? toFiniteNumber(record.maxResults);
   const maxResults =
-    rawMax !== undefined && Number.isFinite(rawMax)
+    rawMax !== undefined
       ? Math.min(MAX_PAGE_SEARCH_RESULTS, Math.max(1, Math.round(rawMax)))
       : undefined;
   return { query, ...(maxResults !== undefined ? { maxResults } : {}) };

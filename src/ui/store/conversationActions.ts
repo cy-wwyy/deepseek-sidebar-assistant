@@ -90,6 +90,7 @@ export function createConversationActions({
         active: null,
         draft: '',
         quote: null,
+        screenshot: null,
         streamBlockIndex: {},
       });
       void writeLastConversationId(null);

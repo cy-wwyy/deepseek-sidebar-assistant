@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyAssistantSnapshot } from '../src/core/conversationSnapshot';
-import type { ChatConversation } from '../src/core/types';
+import {
+  applyAssistantSnapshot,
+  applyConversationPatch,
+} from '../src/core/conversationSnapshot';
+import type { AppMessage, ChatConversation } from '../src/core/types';
 
 const conversation: ChatConversation = {
   id: 'c1',
@@ -80,3 +83,62 @@ describe('applyAssistantSnapshot', () => {
     expect(next).toBe(conversation);
   });
 });
+
+describe('applyConversationPatch', () => {
+  it('upserts by message id and keeps messages written by other windows', () => {
+    const withOther: ChatConversation = {
+      ...conversation,
+      messages: [
+        ...conversation.messages,
+        { id: 'other', role: 'user', content: '另一个窗口', blocks: [], createdAt: 3 },
+      ],
+    };
+    const next = applyConversationPatch(withOther, {
+      upsert: [
+        { id: 'u2', role: 'user', content: '新消息', blocks: [], createdAt: 4 },
+        assistantMessage('a2'),
+      ],
+    });
+
+    expect(next.messages.map((message) => message.id)).toEqual([
+      'u1',
+      'a1',
+      'other',
+      'u2',
+      'a2',
+    ]);
+    expect(withOther.messages).toHaveLength(3);
+  });
+
+  it('updates existing messages in place and removes requested ids', () => {
+    const next = applyConversationPatch(conversation, {
+      removeIds: ['a1'],
+      upsert: [
+        { id: 'u1', role: 'user', content: '更新后', blocks: [], createdAt: 1 },
+        { id: 'a2', role: 'assistant', content: '', blocks: [], createdAt: 5, status: 'streaming' },
+      ],
+    });
+
+    expect(next.messages.map((message) => message.id)).toEqual(['u1', 'a2']);
+    expect(next.messages[0]?.content).toBe('更新后');
+  });
+
+  it('tolerates malformed patch arrays', () => {
+    const next = applyConversationPatch(conversation, {
+      upsert: [null as unknown as AppMessage],
+      removeIds: [1 as unknown as string],
+    });
+    expect(next.messages).toHaveLength(2);
+  });
+});
+
+function assistantMessage(id: string): AppMessage {
+  return {
+    id,
+    role: 'assistant',
+    content: '',
+    blocks: [],
+    createdAt: 5,
+    status: 'streaming',
+  };
+}

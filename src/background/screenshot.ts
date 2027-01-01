@@ -3,6 +3,7 @@ import { getSettings } from '../core/settings';
 import { DEEPSEEK_ORIGIN } from '../core/types';
 
 const SCREENSHOT_HIDE_TIMEOUT_MS = 400;
+const UPLOAD_TIMEOUT_MS = 30000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -120,8 +121,12 @@ export async function uploadScreenshot(
         'anthropic-beta': 'files-api-2025-04-14',
       },
       body: form,
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error('上传截图超时，请重试');
+    }
     throw new Error(
       error instanceof Error ? `上传截图失败：${error.message}` : '上传截图失败'
     );
